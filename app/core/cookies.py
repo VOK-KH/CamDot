@@ -688,6 +688,111 @@ def readable_browser_cookie_spec(spec, *, browser_dir=None, dest_root=None):
         return rewritten
 
 
+def cookie_header_from_ytdlp(
+    *,
+    cookiefile="",
+    cookiesfrombrowser=None,
+    domain_hints=(),
+):
+    """Build a Cookie header using yt-dlp's jar (file + optional live browser)."""
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": True,
+    }
+    path = (cookiefile or "").strip()
+    if path and os.path.isfile(path):
+        opts["cookiefile"] = path
+    if cookiesfrombrowser:
+        opts["cookiesfrombrowser"] = cookiesfrombrowser
+    if "cookiefile" not in opts and "cookiesfrombrowser" not in opts:
+        return ""
+    try:
+        from yt_dlp import YoutubeDL
+
+        with YoutubeDL(opts) as ydl:
+            jar = ydl.cookiejar
+    except Exception:
+        return ""
+    hints = tuple(domain_hints or ())
+    parts = []
+    seen = set()
+    for cookie in jar:
+        name = getattr(cookie, "name", "") or ""
+        if not name or name in seen:
+            continue
+        domain = (getattr(cookie, "domain", "") or "").lstrip(".").lower()
+        if hints and not any(hint in domain for hint in hints):
+            continue
+        value = getattr(cookie, "value", "") or ""
+        seen.add(name)
+        parts.append(f"{name}={value}")
+    return "; ".join(parts)
+
+
+def _ytdlp_browser_tuple(cookies_browser=""):
+    spec = (cookies_browser or "").strip()
+    if not spec:
+        return None
+    readable = readable_browser_cookie_spec(spec)
+    browser, _, profile = (readable or spec).partition(":")
+    browser = browser.strip().lower()
+    if not browser or browser in ("none", "off", "-"):
+        return None
+    profile = profile.strip() or None
+    return (browser, profile, None, None)
+
+
+def cookie_header_hongguo(*, cookies_file="", cookies_browser=""):
+    """Cookie header for hongguoduanju.com web + related ByteDance CDNs."""
+    hints = ("hongguoduanju", "fqnovel", "novelquick", "snssdk", "phoenix")
+    path = (cookies_file or "").strip()
+    if path and os.path.isfile(path) and read_json_cookies(path):
+        items = read_json_cookies(path)
+        pairs = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            domain = str(item.get("domain") or "").lower()
+            if not any(h in domain for h in hints):
+                continue
+            name = str(item.get("name") or "").strip()
+            if name:
+                pairs.append(f"{name}={item.get('value', '')}")
+        if pairs:
+            return "; ".join(pairs)
+    cookiefile = path
+    if path and read_json_cookies(path):
+        netscape = os.path.join(state_dir(), "hongguo-cookie-header.txt")
+        converted = write_netscape_from_json(read_json_cookies(path), netscape)
+        cookiefile = converted or path
+    header = cookie_header_from_ytdlp(
+        cookiefile=cookiefile,
+        cookiesfrombrowser=_ytdlp_browser_tuple(cookies_browser),
+        domain_hints=hints,
+    )
+    if header:
+        return header
+    if path and os.path.isfile(path):
+        header = cookie_header_from_netscape(path, "")
+        if header:
+            return header
+        items = read_json_cookies(path)
+        pairs = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            domain = str(item.get("domain") or "").lower()
+            if hints and not any(h in domain for h in hints):
+                continue
+            name = str(item.get("name") or "").strip()
+            if name:
+                pairs.append(f"{name}={item.get('value', '')}")
+        return "; ".join(pairs)
+    return ""
+
+
 def prepare_cookies_file(*, curl_text="", json_path="", profile_id=""):
     """Build the Netscape cookie file yt-dlp uses. JSON export wins over pasted text."""
     out = path = os.path.join(state_dir(), "extra-cookies.txt")

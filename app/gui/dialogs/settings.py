@@ -583,6 +583,15 @@ class SettingsDialog(QDialog):
         self.ffmpeg.edit.setPlaceholderText("automatic from PATH")
         tools_form.addRow("Chrome executable", self.chrome)
         tools_form.addRow("FFmpeg executable/folder", self.ffmpeg)
+        self.android_adb = PathField()
+        self.android_adb.edit.setPlaceholderText(
+            "~/Library/Android/sdk/platform-tools/adb (auto-detect if empty)"
+        )
+        self.android_adb.setToolTip(
+            "Path to adb for Hongguo (红果) Android app diagnostics: USB device check, "
+            "open series in com.phoenix.read, logcat hints when web Extract lists few episodes."
+        )
+        tools_form.addRow("Android platform-tools (adb)", self.android_adb)
 
     def _set_filename_preset(self, key, emit=False):
         index = self.filename_preset.findData(key)
@@ -658,6 +667,7 @@ class SettingsDialog(QDialog):
         self.grab_autostart.setChecked(get("grab_autostart", False, bool))
         self.chrome.setText(get("chrome_binary", "", str))
         self.ffmpeg.setText(get("ffmpeg_location", "", str))
+        self.android_adb.setText(get("android_adb_path", "", str))
         browser = get("cookies_browser", "", str)
         index = self.cookies_browser.findData(browser)
         self.cookies_browser.setCurrentIndex(max(index, 0))
@@ -750,6 +760,7 @@ class SettingsDialog(QDialog):
         self.settings.setValue("grab_autostart", self.grab_autostart.isChecked())
         self.settings.setValue("chrome_binary", self.chrome.text())
         self.settings.setValue("ffmpeg_location", self.ffmpeg.text())
+        self.settings.setValue("android_adb_path", self.android_adb.text().strip())
         self.settings.setValue("cookies_browser", self.cookies_browser.currentData() or "")
         self.settings.setValue("cookies_profile", self.cookies_profile.text().strip())
         self.settings.setValue("cookies_json", self.cookies_json.text())

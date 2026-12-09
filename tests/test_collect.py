@@ -1411,5 +1411,91 @@ class TikTokProfilePage(unittest.TestCase):
         self.assertEqual(len(grouped), 3)
 
 
+class HongguoHelpers(unittest.TestCase):
+    def test_access_note_when_series_has_more_episodes_than_listed(self):
+        from app.core.web_media import _hongguo_access_note
+
+        note = _hongguo_access_note({
+            "episode_cnt": 48,
+            "accessible_episode_cnt": 5,
+            "episode_right_text": "全48集",
+            "vid_list": ["a", "b", "c", "d", "e"],
+        })
+        self.assertIn("5", note)
+        self.assertIn("48", note)
+        self.assertIn("Cookies", note)
+
+    def test_log_episode_gap_when_total_exceeds_listed(self):
+        from app.core.web_media import hongguo_log_episode_gap
+
+        messages = []
+
+        def log(msg):
+            messages.append(msg)
+
+        hongguo_log_episode_gap(
+            {
+                "series_name": "南天门计划",
+                "episode_cnt": 48,
+                "accessible_episode_cnt": 5,
+                "vid_list": ["v1_a", "v1_b", "v1_c", "v1_d", "v1_e"],
+            },
+            5,
+            log,
+            has_cookies=False,
+        )
+        self.assertTrue(messages)
+        joined = "\n".join(messages)
+        self.assertIn("48", joined)
+        self.assertIn("5", joined)
+        self.assertIn("Cookies", joined)
+
+    def test_merge_app_episodes_prefers_longer_list(self):
+        from app.core.hongguo_api import merge_app_episodes
+
+        web = [{"vid": "v1_a", "index": 1, "title": ""}]
+        app = [{"vid": f"v{i}", "index": i, "title": ""} for i in range(1, 4)]
+        merged = merge_app_episodes(web, app)
+        self.assertEqual(len(merged), 3)
+
+    def test_merge_discovered_vids_appends_player_scraped_ids(self):
+        from app.core.web_media import _hongguo_merge_discovered_vids
+
+        base = [{"vid": "v1_aaaaaaaaaaaaaaaaaaaa", "index": 1, "title": "EP1"}]
+        html = 'ignore "v1_bbbbbbbbbbbbbbbbbbbb" more "v1_aaaaaaaaaaaaaaaaaaaa"'
+        merged = _hongguo_merge_discovered_vids(base, html)
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["vid"], "v1_aaaaaaaaaaaaaaaaaaaa")
+        self.assertEqual(merged[1]["vid"], "v1_bbbbbbbbbbbbbbbbbbbb")
+        self.assertEqual(merged[1]["index"], 2)
+
+    def test_fallback_stream_reports_locked_episodes(self):
+        from app.core.web_media import _fetch_hongguo_fallback_stream
+
+        class LockedOpener:
+            def __call__(self, req, timeout=15):
+                from io import BytesIO
+
+                class Resp:
+                    status = 400
+
+                    def read(self):
+                        return b'{"error":"public_fallback_unavailable"}'
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        return False
+
+                return Resp()
+
+        url, err = _fetch_hongguo_fallback_stream(
+            "v1_locked", opener=LockedOpener(),
+        )
+        self.assertEqual(url, "")
+        self.assertEqual(err, "locked")
+
+
 if __name__ == "__main__":
     unittest.main()

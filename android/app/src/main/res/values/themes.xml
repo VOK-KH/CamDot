@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.CamDotTools" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#FF7A1A</item>
+        <item name="colorOnPrimary">#111111</item>
+        <item name="colorSecondary">#FFB74D</item>
+        <item name="android:colorBackground">#111111</item>
+        <item name="android:windowBackground">#111111</item>
+        <item name="android:statusBarColor">#111111</item>
+        <item name="android:navigationBarColor">#111111</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="colorSurface">#111111</item>
+        <item name="colorSurfaceContainer">#111111</item>
+        <item name="colorSurfaceContainerLow">#111111</item>
+        <item name="colorSurfaceContainerHigh">#161616</item>
+        <item name="colorOnSurface">#FFFFFF</item>
+        <item name="appBarLayoutStyle">@style/Widget.CamDot.AppBar</item>
+    </style>
+
+    <style name="Widget.CamDot.AppBar" parent="Widget.Material3.AppBarLayout">
+        <item name="android:background">#111111</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="liftOnScroll">false</item>
+        <item name="elevation">0dp</item>
+    </style>
+</resources>

@@ -29,6 +29,7 @@ class JobWorker(QObject):
         media_kinds=None, source_folders=None, group_by_source=True,
         url_media_kinds=None, kind_folders=None, video_quality="", gpu_accel="",
         url_titles=None,
+        android_adb_path="",
     ):
         super().__init__()
         self.mode = mode
@@ -54,6 +55,7 @@ class JobWorker(QObject):
         self.video_quality = video_quality
         self.gpu_accel = gpu_accel
         self.url_titles = url_titles or {}
+        self.android_adb_path = android_adb_path or ""
         self._stop = False
         self._login = threading.Event()
         self._last_emit = {}
@@ -93,6 +95,9 @@ class JobWorker(QObject):
     @Slot()
     def run(self):
         try:
+            from app.core.android_tools import configure as configure_android
+
+            configure_android(adb_path=self.android_adb_path)
             # Collecting only fills the table; downloading is a separate click,
             # so the whole list can be reviewed first.
             if self.mode == "collect":

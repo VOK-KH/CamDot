@@ -938,6 +938,21 @@ def _collect_ytdlp(
     return entries
 
 
+def _cookie_header_for_url(url, cookies_file, cookies_browser=""):
+    if detect_platform(url) == "hongguo":
+        from app.core.cookies import cookie_header_hongguo
+
+        return cookie_header_hongguo(
+            cookies_file=cookies_file,
+            cookies_browser=cookies_browser,
+        )
+    path = (cookies_file or "").strip()
+    if not path:
+        return ""
+    host = ""
+    return cookie_header_from_netscape(path, host)
+
+
 def list_bilibili_season_entries(
     url, *, log=None, should_stop=None, ydl_cls=None, cookies_browser="", cookies_file="",
 ):
@@ -949,7 +964,8 @@ def list_bilibili_season_entries(
         if entries:
             return entries
     if platform in WEB_FALLBACK_ONLY_PLATFORMS and ydl_cls is None:
-        raw_feed = extract_web_feed(url)
+        cookie_hdr = _cookie_header_for_url(url, cookies_file, cookies_browser)
+        raw_feed = extract_web_feed(url, cookie_header=cookie_hdr, log=log_fn)
         if raw_feed:
             return [
                 entry_from_url(
@@ -1431,7 +1447,12 @@ def collect_entries(
 
     if platform in WEB_FALLBACK_ONLY_PLATFORMS and ydl_cls is None:
         log(f"Listing {platform.capitalize()} episodes…")
-        raw_feed = extract_web_feed(url) if feed is not False else []
+        cookie_hdr = _cookie_header_for_url(url, cookies_file, cookies_browser)
+        raw_feed = (
+            extract_web_feed(url, cookie_header=cookie_hdr, log=log)
+            if feed is not False
+            else []
+        )
         entries = [
             entry_from_url(
                 item["url"],
@@ -1441,7 +1462,7 @@ def collect_entries(
             if item.get("url")
         ]
         if not entries:
-            web_info = extract_web_media(url)
+            web_info = extract_web_media(url, cookie_header=cookie_hdr)
             if web_info:
                 entries = [
                     entry_from_url(
@@ -1529,11 +1550,25 @@ def collect_entries(
                     item["url"],
                     **{k: v for k, v in item.items() if k != "url"},
                 )
-                for item in (extract_web_feed(url) or [])
+                for item in (
+                    extract_web_feed(
+                        url,
+                        cookie_header=_cookie_header_for_url(
+                            url, cookies_file, cookies_browser,
+                        ),
+                        log=log,
+                    )
+                    or []
+                )
                 if item.get("url")
             ]
         if not entries:
-            web_info = extract_web_media(url)
+            web_info = extract_web_media(
+                url,
+                cookie_header=_cookie_header_for_url(
+                    url, cookies_file, cookies_browser,
+                ),
+            )
             if web_info:
                 entries = [
                     entry_from_url(

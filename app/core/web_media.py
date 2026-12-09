@@ -900,6 +900,88 @@ def _dramabox_media_info(url, page_html="", final_url="", opener=None, timeout=1
     }
 
 
+def _hongguo_episode_counts(series_detail):
+    """Return (listed_vids, total_episodes, accessible_count)."""
+    if not isinstance(series_detail, dict):
+        return 0, 0, 0
+    vids = [str(v) for v in (series_detail.get("vid_list") or ()) if v]
+    info = series_detail.get("series_episode_info")
+    if isinstance(info, dict) and info.get("episode_total_cnt"):
+        total = int(info.get("episode_total_cnt") or info.get("episode_cnt") or 0)
+    else:
+        total = int(series_detail.get("episode_cnt") or 0)
+    accessible = int(series_detail.get("accessible_episode_cnt") or len(vids) or 0)
+    if not total:
+        total = max(len(vids), accessible)
+    return len(vids), total, accessible
+
+
+_HONGGUO_VID_RE = re.compile(r"v1_[A-Za-z0-9_-]{20,}")
+
+
+def hongguo_log_episode_gap(series_detail, listed_count, log=None, *, has_cookies=False):
+    """Log when episode_cnt on the site is larger than the IDs we received."""
+    if not log:
+        return
+    listed, total, accessible = _hongguo_episode_counts(series_detail)
+    received = max(int(listed_count or 0), int(listed or 0))
+    if not total or received >= total:
+        return
+    name = str(series_detail.get("series_name") or series_detail.get("series_id") or "series")
+    log(
+        f"Hongguo «{name}»: the site advertises {total} episodes but this session "
+        f"received {listed_count} video ID(s)"
+        + (f" (accessible_episode_cnt={accessible})." if accessible else ".")
+    )
+    if not has_cookies:
+        log(
+            "More episodes: sign in at hongguoduanju.com → export cookies (JSON) → "
+            "CamDot Settings → Cookies → point at that file → Extract again."
+        )
+    else:
+        log(
+            "Cookies are loaded but the list is still short. Your login may only include "
+            "a web preview, or VIP episodes may require the Hongguo app."
+        )
+    log(
+        "CamDot downloads every episode ID the server sends; it cannot fetch episodes "
+        "without an ID."
+    )
+    try:
+        from app.core.hongguo_api import last_list_note
+
+        if last_list_note:
+            log(last_list_note)
+    except Exception:
+        pass
+    try:
+        from app.core.android_tools import log_hongguo_android_hints
+
+        series_id = str(series_detail.get("series_id") or "").strip()
+        log_hongguo_android_hints(log, series_id=series_id)
+    except Exception:
+        pass
+
+
+def _hongguo_access_note(series_detail):
+    """User-facing note when the site hides episodes behind login."""
+    listed, total, accessible = _hongguo_episode_counts(series_detail)
+    if total and total > listed:
+        extra = series_detail.get("episode_right_text")
+        extra = str(extra).strip() if extra else ""
+        tail = f" ({extra})" if extra else ""
+        return (
+            f"Hongguo lists {listed} downloadable episode(s) here; "
+            f"the series has {total} total{tail}. "
+            f"Later episodes may need a Hongguo login — add cookies in Settings → Cookies."
+        )
+    if total and accessible and accessible > listed:
+        return (
+            f"Only {listed} of {accessible} currently accessible episodes have direct links."
+        )
+    return ""
+
+
 def _parse_hongguo_router_data(page_html):
     """Extract (series_detail, public_video_seo) from Hongguo _ROUTER_DATA JSON."""
     if not page_html:
@@ -927,10 +1009,314 @@ def _parse_hongguo_router_data(page_html):
     return {}, {}
 
 
-def _fetch_hongguo_fallback_stream(vid, *, referer="https://hongguoduanju.com/", timeout=15, opener=None):
-    """POST /api/video/protected/fallback-play-info to get direct MP4 main_url."""
-    if not vid:
+_HONGGUO_CONTENT_URL_RE = re.compile(r'"contentUrl"\s*:\s*"([^"]+)"')
+
+
+def _hongguo_content_url_from_html(page_html):
+    """Official public MP4 path embedded in player SSR (used by several Hongguo tools)."""
+    if not page_html:
         return ""
+    match = _HONGGUO_CONTENT_URL_RE.search(page_html)
+    return _unescape_url(match.group(1)) if match else ""
+
+
+def _hongguo_stream_error(body):
+    """Map fallback-play-info JSON to a short failure reason."""
+    if not isinstance(body, dict):
+        return ""
+    err = str(body.get("error") or body.get("message") or "").strip()
+    if "fallback_unavailable" in err.lower():
+        return "locked"
+    return err
+
+
+def _hongguo_try_multi_video_detail(series_id, *, cookie_header="", timeout=15, opener=None):
+    """Fetch full episode metadata when the site exposes the novel player API."""
+    series_id = str(series_id or "").strip()
+    if not series_id:
+        return []
+    api_url = "https://hongguoduanju.com/novel/player/multi_video_detail/v1/"
+    body = {"series_ids": [series_id]}
+    payload_bytes = json.dumps(body).encode("utf-8")
+    headers = {
+        "User-Agent": DEFAULT_UA,
+        "Referer": f"https://hongguoduanju.com/detail?series_id={series_id}",
+        "Origin": "https://hongguoduanju.com",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+
+    def _parse(raw_text):
+        try:
+            root = json.loads(raw_text)
+        except (ValueError, json.JSONDecodeError, TypeError):
+            return []
+        data = root.get("data") if isinstance(root, dict) else None
+        if not isinstance(data, dict):
+            return []
+        block = data.get(str(series_id)) or data.get(series_id) or {}
+        if not isinstance(block, dict):
+            return []
+        video_data = block.get("video_data") or {}
+        video_list = video_data.get("video_list") or []
+        episodes = []
+        for item in video_list:
+            if not isinstance(item, dict):
+                continue
+            vid = str(item.get("vid") or item.get("video_id") or item.get("id") or "").strip()
+            if not vid:
+                continue
+            index = int(item.get("vid_index") or item.get("episode") or 0) or len(episodes) + 1
+            title = str(item.get("title") or item.get("episode_title") or "").strip()
+            episodes.append({"vid": vid, "index": index, "title": title})
+        episodes.sort(key=lambda row: row["index"])
+        return episodes
+
+    if opener is not None or _urllib_is_mocked():
+        req = urllib.request.Request(api_url, data=payload_bytes, headers=headers, method="POST")
+        open_fn = opener or urllib.request.urlopen
+        try:
+            with open_fn(req, timeout=timeout) as resp:
+                return _parse(resp.read().decode("utf-8", errors="replace"))
+        except (OSError, urllib.error.URLError, ValueError):
+            return []
+
+    for attempt in range(3):
+        if attempt > 0:
+            time.sleep(0.25 * attempt)
+        try:
+            from curl_cffi import requests as curl_requests
+            resp = curl_requests.post(
+                api_url, data=payload_bytes, headers=headers,
+                impersonate="chrome", timeout=timeout,
+            )
+            if resp.status_code < 400 and resp.text:
+                parsed = _parse(resp.text)
+                if parsed:
+                    return parsed
+        except Exception:
+            pass
+        try:
+            import requests
+            resp = requests.post(api_url, data=payload_bytes, headers=headers, timeout=timeout)
+            if resp.status_code < 400 and resp.text:
+                parsed = _parse(resp.text)
+                if parsed:
+                    return parsed
+        except Exception:
+            pass
+    return []
+
+
+def _hongguo_merge_discovered_vids(base_episodes, *html_chunks):
+    """Keep official vid_list order; append any extra v1_* ids found on player pages."""
+    order = [str(ep.get("vid") or "") for ep in (base_episodes or []) if ep.get("vid")]
+    seen = set(order)
+    for html in html_chunks:
+        if not html:
+            continue
+        for vid in _HONGGUO_VID_RE.findall(html):
+            if vid in seen:
+                continue
+            seen.add(vid)
+            order.append(vid)
+    if len(order) <= len(base_episodes or []):
+        return list(base_episodes or [])
+    merged = []
+    old = {str(ep.get("vid")): ep for ep in (base_episodes or []) if ep.get("vid")}
+    for index, vid in enumerate(order, start=1):
+        row = dict(old.get(vid) or {"vid": vid, "title": ""})
+        row["vid"] = vid
+        row["index"] = index
+        merged.append(row)
+    return merged
+
+
+def _hongguo_enrich_episodes_from_player_pages(
+    series_id, episodes, *, cookie_header="", timeout=15, opener=None,
+):
+    """Fetch each episode player SSR (contentUrl, duration) and scrape extra v1 ids."""
+    series_id = str(series_id or "").strip()
+    if not series_id or not episodes:
+        return episodes, []
+    extra = {"Cookie": cookie_header} if cookie_header else None
+    html_chunks = []
+    enriched = []
+    for ep in episodes:
+        vid = str(ep.get("vid") or "").strip()
+        if not vid:
+            continue
+        row = dict(ep)
+        player_url = f"https://hongguoduanju.com/player/{series_id}/{vid}"
+        try:
+            html, _ = fetch_text(
+                player_url, headers=extra, timeout=timeout, opener=opener,
+            )
+        except Exception:
+            enriched.append(row)
+            continue
+        html_chunks.append(html)
+        _, seo = _parse_hongguo_router_data(html)
+        content = _hongguo_content_url_from_html(html)
+        if content:
+            row["stream_url"] = content
+        duration = seo.get("durationSeconds")
+        if duration not in (None, ""):
+            try:
+                row["duration"] = float(duration)
+            except (TypeError, ValueError):
+                pass
+        enriched.append(row)
+    if series_id:
+        try:
+            root_html, _ = fetch_text(
+                f"https://hongguoduanju.com/player/{series_id}",
+                headers=extra,
+                timeout=timeout,
+                opener=opener,
+            )
+            html_chunks.append(root_html)
+        except Exception:
+            pass
+    merged = _hongguo_merge_discovered_vids(enriched, *html_chunks)
+    return merged, html_chunks
+
+
+def _hongguo_episode_catalog(
+    series_id, page_html="", *, cookie_header="", timeout=15, opener=None,
+):
+    """Merge SSR vid_list with cookie-backed detail / player API when possible."""
+    series_id = str(series_id or "").strip()
+    series_detail, _seo = _parse_hongguo_router_data(page_html)
+    if not series_detail.get("series_id") and series_id:
+        series_detail = dict(series_detail)
+        series_detail["series_id"] = series_id
+    listed, total, _accessible = _hongguo_episode_counts(series_detail)
+    detail_html = page_html or ""
+    if series_id and (not series_detail.get("vid_list") or (total and listed < total)):
+        extra = {"Cookie": cookie_header} if cookie_header else None
+        try:
+            detail_html, _ = fetch_text(
+                f"https://hongguoduanju.com/detail?series_id={series_id}",
+                headers=extra,
+                timeout=timeout,
+                opener=opener,
+            )
+            detail_sd, _ = _parse_hongguo_router_data(detail_html)
+            if detail_sd:
+                series_detail = detail_sd
+        except Exception:
+            pass
+    episodes = _hongguo_try_multi_video_detail(
+        series_id or series_detail.get("series_id"),
+        cookie_header=cookie_header,
+        timeout=timeout,
+        opener=opener,
+    )
+    if not episodes:
+        vids = [str(v) for v in (series_detail.get("vid_list") or ()) if v]
+        episodes = [{"vid": vid, "index": i, "title": ""} for i, vid in enumerate(vids, start=1)]
+    episodes, extra_html = _hongguo_enrich_episodes_from_player_pages(
+        series_id or series_detail.get("series_id"),
+        episodes,
+        cookie_header=cookie_header,
+        timeout=timeout,
+        opener=opener,
+    )
+    if extra_html:
+        episodes = _hongguo_merge_discovered_vids(episodes, detail_html, *extra_html)
+
+    listed, total, _accessible = _hongguo_episode_counts(series_detail)
+    if total and len(episodes) < total:
+        try:
+            from app.core.hongguo_api import fetch_episode_list, merge_app_episodes
+
+            app_eps = fetch_episode_list(
+                str(series_id or series_detail.get("series_id") or ""),
+                timeout=max(timeout, 20),
+                cookie_header=cookie_header,
+            )
+            merged = merge_app_episodes(episodes, app_eps)
+            if len(merged) > len(episodes):
+                episodes = merged
+                series_detail = dict(series_detail)
+                series_detail["vid_list"] = [row["vid"] for row in episodes]
+        except Exception:
+            pass
+    return series_detail, episodes
+
+
+def _fetch_hongguo_play_info_stream(
+    series_id, item_id, *, referer, cookie_header="", timeout=15, opener=None,
+):
+    """Logged-in play-info API; returns a plain MP4 URL when available."""
+    if not series_id or not item_id:
+        return ""
+    api_url = "https://hongguoduanju.com/api/video/protected/play-info"
+    payload_bytes = json.dumps({
+        "series_id": str(series_id),
+        "item_id": str(item_id),
+        "definition": "720p",
+    }).encode("utf-8")
+    headers = {
+        "User-Agent": DEFAULT_UA,
+        "Referer": referer or "https://hongguoduanju.com/",
+        "Origin": "https://hongguoduanju.com",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+
+    def _pick_url(body):
+        if not isinstance(body, dict):
+            return ""
+        play = body.get("play_info") or {}
+        for key in ("backup_url", "main_url"):
+            url = _unescape_url(play.get(key) or "")
+            if not url:
+                continue
+            lower = url.lower()
+            if ".mpd" in lower or ".m3u8" in lower:
+                continue
+            if "mime_type=video_mp4" in lower or lower.endswith(".mp4"):
+                return url
+        return ""
+
+    if opener is not None or _urllib_is_mocked():
+        req = urllib.request.Request(api_url, data=payload_bytes, headers=headers, method="POST")
+        open_fn = opener or urllib.request.urlopen
+        try:
+            with open_fn(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+                return _pick_url(body)
+        except (OSError, urllib.error.URLError, ValueError, json.JSONDecodeError):
+            return ""
+
+    try:
+        from curl_cffi import requests as curl_requests
+        resp = curl_requests.post(
+            api_url, data=payload_bytes, headers=headers,
+            impersonate="chrome", timeout=timeout,
+        )
+        if resp.status_code < 400 and resp.text:
+            return _pick_url(resp.json())
+    except Exception:
+        pass
+    return ""
+
+
+def _fetch_hongguo_fallback_stream(
+    vid, *, referer="https://hongguoduanju.com/", timeout=15, opener=None, cookie_header="",
+):
+    """POST /api/video/protected/fallback-play-info to get direct MP4 main_url.
+
+    Returns ``(main_url, error_hint)`` where error_hint is ``locked`` for paywalled episodes.
+    """
+    if not vid:
+        return "", ""
     api_url = "https://hongguoduanju.com/api/video/protected/fallback-play-info"
     payload_bytes = json.dumps({"item_id": str(vid)}).encode("utf-8")
     headers = {
@@ -940,13 +1326,33 @@ def _fetch_hongguo_fallback_stream(vid, *, referer="https://hongguoduanju.com/",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+
+    def _parse_response(resp_body, status_code):
+        try:
+            body = json.loads(resp_body) if isinstance(resp_body, (str, bytes)) else resp_body
+        except (ValueError, json.JSONDecodeError, TypeError):
+            return "", ""
+        if not isinstance(body, dict):
+            return "", ""
+        main_url = _unescape_url(body.get("main_url") or "")
+        if main_url:
+            return main_url, ""
+        hint = _hongguo_stream_error(body)
+        if not hint and status_code and status_code >= 400:
+            hint = "unavailable"
+        return "", hint
+
     if opener is not None or _urllib_is_mocked():
         req = urllib.request.Request(api_url, data=payload_bytes, headers=headers, method="POST")
         open_fn = opener or urllib.request.urlopen
         with open_fn(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8", errors="replace"))
-        return _unescape_url((body or {}).get("main_url") or "")
+            raw = resp.read().decode("utf-8", errors="replace")
+            code = getattr(resp, "status", None) or getattr(resp, "code", 200)
+            return _parse_response(raw, code)
 
+    last_hint = ""
     for attempt in range(4):
         if attempt > 0:
             time.sleep(0.35 * attempt)
@@ -959,27 +1365,27 @@ def _fetch_hongguo_fallback_stream(vid, *, referer="https://hongguoduanju.com/",
                 impersonate="chrome",
                 timeout=timeout,
             )
-            if resp.status_code < 400 and resp.text:
-                body = resp.json()
-                main_url = _unescape_url((body or {}).get("main_url") or "")
-                if main_url:
-                    return main_url
+            main_url, hint = _parse_response(resp.text, resp.status_code)
+            if main_url:
+                return main_url, ""
+            last_hint = hint or last_hint
         except Exception:
             pass
         try:
             import requests
             resp = requests.post(api_url, data=payload_bytes, headers=headers, timeout=timeout)
-            if resp.status_code < 400 and resp.text:
-                body = resp.json()
-                main_url = _unescape_url((body or {}).get("main_url") or "")
-                if main_url:
-                    return main_url
+            main_url, hint = _parse_response(resp.text, resp.status_code)
+            if main_url:
+                return main_url, ""
+            last_hint = hint or last_hint
         except Exception:
             pass
-    return ""
+    return "", last_hint
 
 
-def _hongguo_media_info(url, page_html="", final_url="", opener=None, timeout=15):
+def _hongguo_media_info(
+    url, page_html="", final_url="", opener=None, timeout=15, cookie_header="",
+):
     series_id, episode_id = hongguo_play_ids(url)
     if not series_id and not episode_id and final_url and final_url != url:
         series_id, episode_id = hongguo_play_ids(final_url)
@@ -990,8 +1396,10 @@ def _hongguo_media_info(url, page_html="", final_url="", opener=None, timeout=15
         series_detail = _HONGGUO_SERIES_CACHE[series_id]
     elif series_id and not page_html and opener is None and not _urllib_is_mocked():
         try:
+            extra_headers = {"Cookie": cookie_header} if cookie_header else None
             detail_html, _ = fetch_text(
                 f"https://hongguoduanju.com/detail?series_id={series_id}",
+                headers=extra_headers,
                 timeout=timeout,
             )
             series_detail, seo = _parse_hongguo_router_data(detail_html)
@@ -1008,13 +1416,64 @@ def _hongguo_media_info(url, page_html="", final_url="", opener=None, timeout=15
     if not episode_id:
         return None
     ep_num = (vids.index(episode_id) + 1) if episode_id in vids else 1
-    stream_url = _fetch_hongguo_fallback_stream(
+    stream_url, stream_err = _fetch_hongguo_fallback_stream(
         episode_id,
         referer=final_url or url,
         timeout=timeout,
         opener=opener,
+        cookie_header=cookie_header,
     )
+    if not stream_url and series_id and cookie_header:
+        stream_url = _fetch_hongguo_play_info_stream(
+            series_id,
+            episode_id,
+            referer=final_url or url,
+            cookie_header=cookie_header,
+            timeout=timeout,
+            opener=opener,
+        )
     if not stream_url:
+        stream_url = _hongguo_content_url_from_html(page_html)
+    if not stream_url and episode_id:
+        for qual in ("720p", "480p", "360p"):
+            candidate = f"https://hongguoduanju.com/video/public/{episode_id}/{qual}.mp4"
+            try:
+                from curl_cffi import requests as curl_requests
+                resp = curl_requests.head(
+                    candidate,
+                    headers={"User-Agent": DEFAULT_UA, "Referer": final_url or url},
+                    impersonate="chrome",
+                    timeout=min(timeout, 10),
+                    allow_redirects=True,
+                )
+                if resp.status_code < 400:
+                    stream_url = candidate
+                    break
+            except Exception:
+                continue
+    hongguo_encrypted = False
+    hongguo_spade_a = ""
+    if not stream_url and series_id and episode_id:
+        try:
+            from app.core.hongguo_api import fetch_app_play_url
+
+            app_url, spade_a, encrypted = fetch_app_play_url(
+                series_id, episode_id, timeout=max(timeout, 20),
+            )
+            if app_url:
+                stream_url = app_url
+                hongguo_spade_a = spade_a or ""
+                hongguo_encrypted = bool(encrypted and spade_a)
+        except Exception:
+            pass
+    if not stream_url:
+        if stream_err == "locked":
+            return {
+                "id": episode_id,
+                "title": f"{series_name} E{ep_num}" if series_name else episode_id,
+                "hongguo_error": "locked",
+                "media": [],
+            }
         return None
     ep_title = f"{series_name} E{ep_num}" if series_name else episode_id
     prefix = f"EP{ep_num:02d}_ {series_name}" if series_name else ""
@@ -1028,6 +1487,8 @@ def _hongguo_media_info(url, page_html="", final_url="", opener=None, timeout=15
         "episode_number": ep_num,
         "filename_prefix": prefix,
         "media": [("video", stream_url)],
+        "hongguo_encrypted": hongguo_encrypted,
+        "hongguo_spade_a": hongguo_spade_a,
     }
 
 
@@ -1548,7 +2009,7 @@ def _instagram_media_info(url, *, opener=None, timeout=20):
     }
 
 
-def extract_web_media(url, *, opener=None, timeout=20):
+def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
     """Inspect a URL using fallback HTTP libraries and return media streams + metadata."""
     platform = detect_platform(url)
     if is_scraped_media_url(url):
@@ -1564,10 +2025,12 @@ def extract_web_media(url, *, opener=None, timeout=20):
 
     # Fast path for Hongguo / DramaBox episode URLs when series metadata is already cached
     if platform == "hongguo" and opener is None and not _urllib_is_mocked():
-        hg_series_id, hg_ep_id = hongguo_play_ids(url)
-        if hg_series_id and hg_ep_id:
-            hg_fast = _hongguo_media_info(url, opener=opener, timeout=timeout)
-            if hg_fast:
+        hg_series_id, _hg_ep_id = hongguo_play_ids(url)
+        if hg_series_id:
+            hg_fast = _hongguo_media_info(
+                url, opener=opener, timeout=timeout, cookie_header=cookie_header,
+            )
+            if hg_fast and (hg_fast.get("media") or hg_fast.get("hongguo_error")):
                 return hg_fast
     if platform == "dramabox" and opener is None and not _urllib_is_mocked():
         db_book_id, db_chap_id = dramabox_play_ids(url)
@@ -1597,7 +2060,10 @@ def extract_web_media(url, *, opener=None, timeout=20):
     # but try fetching the page first for the real song title and /s/ short-link redirect.
     page_html, final_url = "", url
     try:
-        page_html, final_url = fetch_text(url, timeout=timeout, opener=opener)
+        extra_headers = {"Cookie": cookie_header} if cookie_header else None
+        page_html, final_url = fetch_text(
+            url, headers=extra_headers, timeout=timeout, opener=opener,
+        )
     except Exception:
         if platform == "suno":
             suno = _suno_media_info(url)
@@ -1611,7 +2077,10 @@ def extract_web_media(url, *, opener=None, timeout=20):
             return suno
 
     if platform == "hongguo":
-        hg = _hongguo_media_info(url, page_html, final_url, opener=opener, timeout=timeout)
+        hg = _hongguo_media_info(
+            url, page_html, final_url, opener=opener, timeout=timeout,
+            cookie_header=cookie_header,
+        )
         if hg:
             return hg
         # If this is a real Hongguo SSR page, never fall through to cover-image scraping.
@@ -1729,13 +2198,16 @@ def extract_web_media(url, *, opener=None, timeout=20):
     }
 
 
-def extract_web_feed(url, *, opener=None, timeout=20):
+def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None):
     """Extract episode / playlist URLs from a drama series or Suno playlist page."""
     platform = detect_platform(url)
     if platform == "instagram":
         return _instagram_feed_entries(url, opener=opener, timeout=timeout)
     try:
-        page_html, final_url = fetch_text(url, timeout=timeout, opener=opener)
+        extra_headers = {"Cookie": cookie_header} if cookie_header else None
+        page_html, final_url = fetch_text(
+            url, headers=extra_headers, timeout=timeout, opener=opener,
+        )
     except Exception:
         return []
 
@@ -1768,27 +2240,44 @@ def extract_web_feed(url, *, opener=None, timeout=20):
         return entries
 
     if platform == "hongguo":
-        series_detail, _seo = _parse_hongguo_router_data(page_html)
-        if series_detail:
-            series_id = str(series_detail.get("series_id") or "").strip()
+        seed_series, _seed_ep = hongguo_play_ids(final_url or url)
+        series_detail, catalog = _hongguo_episode_catalog(
+            seed_series,
+            page_html,
+            cookie_header=cookie_header,
+            timeout=timeout,
+            opener=opener,
+        )
+        if series_detail and catalog:
+            series_id = str(series_detail.get("series_id") or seed_series or "").strip()
             series_name = str(series_detail.get("series_name") or "").strip() or series_title or series_id
-            vids = [str(v) for v in (series_detail.get("vid_list") or ()) if v]
-            if series_id and vids:
-                series_url = f"https://hongguoduanju.com/detail?series_id={series_id}"
-                return [
-                    {
-                        "url": f"https://hongguoduanju.com/player/{series_id}/{vid}",
-                        "id": vid,
-                        "title": f"{series_name} E{index}",
-                        "description": "",
-                        "uploader": series_name,
-                        "platform": "hongguo",
-                        "webpage_url_domain": "hongguoduanju.com",
-                        "series": series_name,
-                        "series_url": series_url,
-                    }
-                    for index, vid in enumerate(vids, start=1)
-                ]
+            series_url = f"https://hongguoduanju.com/detail?series_id={series_id}"
+            access_note = _hongguo_access_note(series_detail)
+            hongguo_log_episode_gap(
+                series_detail,
+                len(catalog),
+                log,
+                has_cookies=bool((cookie_header or "").strip()),
+            )
+            return [
+                {
+                    "url": f"https://hongguoduanju.com/player/{series_id}/{ep['vid']}",
+                    "id": ep["vid"],
+                    "title": (
+                        f"{series_name} E{ep['index']}"
+                        if not ep.get("title")
+                        else f"{series_name} {ep['title']}"
+                    ),
+                    "description": access_note if ep.get("index") == 1 else "",
+                    "uploader": series_name,
+                    "duration": ep.get("duration"),
+                    "platform": "hongguo",
+                    "webpage_url_domain": "hongguoduanju.com",
+                    "series": series_name,
+                    "series_url": series_url,
+                }
+                for ep in catalog
+            ]
 
     if platform == "dramabox":
         book_info, chapters, _chap_id, _free_src = _parse_dramabox_next_data(page_html)
@@ -2067,10 +2556,18 @@ def download_with_fallback(
     gpu_accel="auto",
     workers=4,
     caption="",
+    cookie_header="",
 ):
     """Download media for `url` using fallback libraries (curl_cffi / requests / urllib / ffmpeg)."""
     check_stop(should_stop)
-    info = extract_web_media(url, opener=opener)
+    info = extract_web_media(url, opener=opener, cookie_header=cookie_header)
+    if info and info.get("hongguo_error") == "locked":
+        if log:
+            log(
+                f"[{item_id or 'media'}] Hongguo episode is locked. "
+                "Add hongguoduanju.com cookies in Settings → Cookies, or download free episodes only."
+            )
+        return False
     if not info or not info.get("media"):
         return False
 
@@ -2177,8 +2674,27 @@ def download_with_fallback(
         head = blob.lstrip()[:64].lower()
         if head.startswith((b"<!doctype html", b"<html", b"<?xml")):
             continue
-        with open(dest, "wb") as handle:
-            handle.write(blob)
+        if info.get("hongguo_encrypted") and info.get("hongguo_spade_a"):
+            enc_path = dest + ".enc"
+            try:
+                with open(enc_path, "wb") as handle:
+                    handle.write(blob)
+                from app.core.hongguo_decrypt import decrypt_encrypted_mp4
+
+                decrypt_encrypted_mp4(enc_path, dest, str(info["hongguo_spade_a"]))
+            except Exception as exc:
+                if log:
+                    log(f"[{rid}] Hongguo decrypt failed: {exc}")
+                continue
+            finally:
+                try:
+                    if os.path.isfile(enc_path):
+                        os.remove(enc_path)
+                except OSError:
+                    pass
+        else:
+            with open(dest, "wb") as handle:
+                handle.write(blob)
         saved.append(dest)
         if on_progress:
             dur, w, h = mp4_video_info(dest)

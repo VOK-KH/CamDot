@@ -392,9 +392,12 @@ PLATFORM_CATALOG = [
         "icon": "hongguo",
         "features": [
             "Short drama episodes and series pages",
-            "yt-dlp + curl_cffi / embedded stream fallback",
+            "Web extract + signed app catalogue when reachable",
+            "Settings → Tools: Android adb for 红果 app diagnostics (USB)",
         ],
-        "limits": [],
+        "limits": [
+            "Web preview may list fewer episodes than the app; use cookies or the official app + adb hints in the log",
+        ],
     },
     {
         "id": "idrama",

@@ -10,6 +10,7 @@ dependencies = [
     "yt-dlp[curl-cffi,default]",
     "PySide6",
     "imageio-ffmpeg>=0.6.0",
+    "pycryptodome>=3.20.0",
 ]
 
 [project.urls]

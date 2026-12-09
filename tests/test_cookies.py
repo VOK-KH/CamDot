@@ -9,6 +9,7 @@ from app.core.cookies import (
     readable_browser_cookie_spec,
     cookie_domain_from_curl,
     cookie_domains_from_curl,
+    cookie_header_hongguo,
     cookies_from_curl,
     list_cookie_profile_choices,
     prepare_cookies_file,
@@ -182,6 +183,24 @@ class ReadableBrowserCookies(unittest.TestCase):
     def test_unknown_browser_is_unchanged(self):
         self.assertEqual(readable_browser_cookie_spec("firefox"), "firefox")
         self.assertEqual(readable_browser_cookie_spec(""), "")
+
+    def test_cookie_header_hongguo_from_json_export(self):
+        sample = [{
+            "domain": ".hongguoduanju.com",
+            "name": "sessionid",
+            "path": "/",
+            "value": "abc",
+            "secure": True,
+            "session": True,
+        }]
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "cookies.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(sample, handle)
+            wrote = write_netscape_from_json(sample, os.path.join(folder, "c.txt"))
+            self.assertTrue(wrote)
+            header = cookie_header_hongguo(cookies_file=path)
+            self.assertIn("sessionid=abc", header)
 
 
 def patch_state_dir(folder):

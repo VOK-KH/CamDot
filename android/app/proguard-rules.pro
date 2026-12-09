@@ -1,0 +1,1 @@
+# CamDot Tools — default keep rules (release minify off for now).

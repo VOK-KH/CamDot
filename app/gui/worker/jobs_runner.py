@@ -323,6 +323,12 @@ class JobRunnerMixin:
                 "Extract a URL into the Grabber table first.",
             )
             return
+        expanded_series = False
+        for reel in list(reels):
+            if is_bilibili_season_url(reel.url) and self._ensure_grabber_series_listed(reel.url):
+                expanded_series = True
+        if expanded_series:
+            reels = [self.grab_model.reel_at(row) for row in range(self.grab_model.rowCount())]
         start_after = bool(self.grab_autostart)
         if ask_autostart:
             start_after = self._confirm_autostart()
@@ -653,6 +659,7 @@ class JobRunnerMixin:
             "kind_folders": self._kind_folders(),
             "video_quality": get("video_quality", DEFAULT_VIDEO_QUALITY, str) or DEFAULT_VIDEO_QUALITY,
             "gpu_accel": get("gpu_accel", sysinfo.DEFAULT_GPU_ACCEL, str) or sysinfo.DEFAULT_GPU_ACCEL,
+            "android_adb_path": get("android_adb_path", "", str),
         }
 
     def _run(self, worker, merge=False):

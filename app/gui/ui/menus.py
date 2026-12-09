@@ -481,8 +481,13 @@ class WindowMenusMixin:
             )
             return
         self.tabs.setCurrentIndex(TAB_GRABBER)
-        if not self.add_grab_urls(urls):
-            self._append_log("Clipboard links are already listed.")
+        if len(urls) == 1:
+            self.source_edit.setText(urls[0])
+            self._start_collect()
+            return
+        queued = self._queue_grab_urls(urls)
+        if not queued:
+            self._append_log("Clipboard links are already listed or queued.")
 
     def _build_status_bar(self):
         """Bottom strip: what the machine has left, and what the app is doing."""

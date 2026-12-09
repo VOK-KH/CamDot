@@ -156,6 +156,7 @@ from app.core.updates import (
 from app.core.urls import (
     clean_url,
     extract_supported_urls,
+    hongguo_play_ids,
     is_bilibili_season_url,
     looks_shell_truncated,
     normalize_source_url,
@@ -272,7 +273,95 @@ class GrabberSyncMixin:
         self._sync_header_check()
         self._update_counter()
 
+    def _expand_grabber_season_urls(self, urls):
+        """List bilibili / WeTV / Hongguo series pages into episode rows before painting Grabber."""
+        if self._grabber_job or self._collecting:
+            return urls
+        speed = self._speed()
+        out = []
+        for item in urls:
+            url = item.get("url") if isinstance(item, dict) else str(item or "")
+            if url and is_bilibili_season_url(url):
+                try:
+                    entries = list_bilibili_season_entries(
+                        url,
+                        log=self._append_log,
+                        cookies_browser=speed.get("cookies_browser", ""),
+                        cookies_file=speed.get("cookies_file", ""),
+                    )
+                except Exception as exc:
+                    self._append_log(f"Could not list episodes: {exc}")
+                    entries = []
+                if entries:
+                    self._append_log(
+                        f"Listed {len(entries)} episode(s) for {url}"
+                    )
+                    out.extend(entries)
+                    if isinstance(item, dict) and item.get("save_dir"):
+                        save_dir = item["save_dir"]
+                        for row in entries:
+                            if isinstance(row, dict) and not row.get("save_dir"):
+                                row["save_dir"] = save_dir
+                    continue
+            out.append(item)
+        return out
+
+    def _grabber_series_has_episodes(self, season_url):
+        """True when Grabber already holds episode rows for this series page."""
+        h_series, _h_ep = hongguo_play_ids(season_url)
+        detail = (
+            f"https://hongguoduanju.com/detail?series_id={h_series}" if h_series else ""
+        )
+        for row in range(self.grab_model.rowCount()):
+            reel = self.grab_model.reel_at(row)
+            child_series = reel.series_url or ""
+            if child_series in (season_url, detail) and reel.url != season_url:
+                return True
+            if is_series_package(reel) and reel.url in (season_url, detail):
+                for other in range(self.grab_model.rowCount()):
+                    child = self.grab_model.reel_at(other)
+                    if (child.series_url or "") in (season_url, detail):
+                        return True
+        return False
+
+    def _ensure_grabber_series_listed(self, season_url):
+        """Expand a lone series URL in Grabber into episode rows when still unlisted."""
+        if not season_url or not is_bilibili_season_url(season_url):
+            return False
+        if self._grabber_series_has_episodes(season_url):
+            return False
+        speed = self._speed()
+        try:
+            entries = list_bilibili_season_entries(
+                season_url,
+                log=self._append_log,
+                cookies_browser=speed.get("cookies_browser", ""),
+                cookies_file=speed.get("cookies_file", ""),
+            )
+        except Exception as exc:
+            self._append_log(f"Could not list episodes: {exc}")
+            return False
+        if not entries:
+            return False
+        prior = None
+        for row in range(self.grab_model.rowCount()):
+            reel = self.grab_model.reel_at(row)
+            if reel.url == season_url:
+                prior = reel.save_dir
+                break
+        self.grab_model.remove_urls([season_url])
+        stamped = []
+        for entry in entries:
+            data = dict(entry)
+            if prior and not data.get("save_dir"):
+                data["save_dir"] = prior
+            stamped.append(data)
+        self._insert_grab_urls(stamped, light=True)
+        self._drain_grab_sync()
+        return True
+
     def _insert_grab_urls(self, urls, light=False):
+        urls = self._expand_grabber_season_urls(urls)
         known = self.grab_model.url_set()
         requested = []
         requested_seen = set()

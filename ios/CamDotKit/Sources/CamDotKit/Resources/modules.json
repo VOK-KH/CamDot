@@ -1,0 +1,939 @@
+{
+  "source": "bundle",
+  "price": "free",
+  "modules": [
+    {
+      "id": "facebook",
+      "name": "Facebook",
+      "hosts": [
+        "facebook.com",
+        "fb.com",
+        "fb.watch"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "hosts": [
+        "instagram.com",
+        "instagr.am"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "pinterest",
+      "name": "Pinterest",
+      "hosts": [
+        "pinterest.com",
+        "pin.it"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "hosts": [
+        "youtube.com",
+        "youtu.be"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "tiktok",
+      "name": "TikTok",
+      "hosts": [
+        "tiktok.com",
+        "vm.tiktok.com",
+        "vt.tiktok.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "douyin",
+      "name": "Douyin",
+      "hosts": [
+        "douyin.com",
+        "iesdouyin.com",
+        "v.douyin.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "Feeds without a video id are not supported",
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "kwai",
+      "name": "Kwai",
+      "hosts": [
+        "kwai.com",
+        "kwai-video.com",
+        "kw.ai",
+        "s.kw.ai"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "snackvideo",
+      "name": "SnackVideo",
+      "hosts": [
+        "snackvideo.com",
+        "sck.io"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "kuaishou",
+      "name": "Kuaishou",
+      "hosts": [
+        "kuaishou.com",
+        "gifshow.com",
+        "v.kuaishou.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "xiaohongshu",
+      "name": "Xiaohongshu (rednote)",
+      "hosts": [
+        "xiaohongshu.com",
+        "xhslink.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "medaltv",
+      "name": "Medal.tv",
+      "hosts": [
+        "medal.tv"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "threads",
+      "name": "Threads",
+      "hosts": [
+        "threads.com",
+        "threads.net"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "suno",
+      "name": "SUNO",
+      "hosts": [
+        "suno.com",
+        "suno.ai"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "twitter",
+      "name": "X / Twitter",
+      "hosts": [
+        "x.com",
+        "twitter.com",
+        "t.co"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "reddit",
+      "name": "Reddit",
+      "hosts": [
+        "reddit.com",
+        "redd.it",
+        "old.reddit.com",
+        "v.redd.it",
+        "i.redd.it"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "dailymotion",
+      "name": "DailyMotion",
+      "hosts": [
+        "dailymotion.com",
+        "dai.ly"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "bilibili",
+      "name": "Bilibili",
+      "hosts": [
+        "bilibili.tv",
+        "bilibili.com",
+        "b23.tv"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "snapchat",
+      "name": "Snapchat",
+      "hosts": [
+        "snapchat.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "Login-only content may fail",
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "weibo",
+      "name": "Weibo",
+      "hosts": [
+        "weibo.com",
+        "weibo.cn"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "Profile feeds are not collected yet",
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "twitch",
+      "name": "Twitch",
+      "hosts": [
+        "twitch.tv"
+      ],
+      "status": "active",
+      "features": [
+        "Public posts and pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "Live streams are not supported",
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Social",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "scraped",
+      "name": "Other Scraped Links (Extension)",
+      "hosts": [
+        "*.mp4",
+        "*.m3u8",
+        "*.mpd",
+        "*.mp3",
+        "*.m4a",
+        "*.jpg",
+        "*.png",
+        "*.webp"
+      ],
+      "status": "active",
+      "features": [
+        "Direct video, audio, image, and HLS links",
+        "Saves the file into the Files app on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Files",
+      "engine": "direct",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "dramabox",
+      "name": "DramaBox",
+      "hosts": [
+        "dramaboxdb.com",
+        "dramabox.com",
+        "dramaboxapp.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "netshort",
+      "name": "NetShort",
+      "hosts": [
+        "netshort.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "flickreels",
+      "name": "Flickreels",
+      "hosts": [
+        "flickreels.net",
+        "flickreels.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "stardusttv",
+      "name": "Stardusttv",
+      "hosts": [
+        "stardusttv.net"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "starshort",
+      "name": "StarShort",
+      "hosts": [
+        "starshort.tv"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "goodshort",
+      "name": "Goodshort",
+      "hosts": [
+        "goodshort.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "dramawave",
+      "name": "DramaWave",
+      "hosts": [
+        "mydramawave.com",
+        "dramawave.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "freereels",
+      "name": "FreeReels",
+      "hosts": [
+        "free-reels.com",
+        "freereels.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "reelshort",
+      "name": "ReelShort",
+      "hosts": [
+        "reelshort.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "hongguo",
+      "name": "Hongguo",
+      "hosts": [
+        "hongguoduanju.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "Web preview may list fewer episodes than the app; use cookies or the official app + adb hints in the log",
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "idrama",
+      "name": "iDrama",
+      "hosts": [
+        "idrama.video"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "bilitv",
+      "name": "BiliTv.com",
+      "hosts": [
+        "bilitv.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "wetv",
+      "name": "WeTV",
+      "hosts": [
+        "wetv.vip",
+        "v.qq.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "iqiyi",
+      "name": "iQIYI",
+      "hosts": [
+        "iq.com",
+        "iqiyi.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "dramabite",
+      "name": "DramaBite",
+      "hosts": [
+        "dramabite.media"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "vigloo",
+      "name": "VigLoo",
+      "hosts": [
+        "vigloo.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "kisskh",
+      "name": "KiSSKH",
+      "hosts": [
+        "kisskh.org",
+        "kisskh.ovh",
+        "kisskh.co",
+        "kisskh.do",
+        "kisskh.la",
+        "kisskh.id",
+        "kisskh.me"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "flextv",
+      "name": "FlexTv",
+      "hosts": [
+        "flextv.cc"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "melolo",
+      "name": "Melolo",
+      "hosts": [
+        "melolo.org",
+        "melolo.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "kolabkhmer",
+      "name": "Kolabkhmer",
+      "hosts": [
+        "kolabkhmer.com"
+      ],
+      "status": "active",
+      "features": [
+        "Public episode and series pages for this host",
+        "Saves a video, audio, or image linked from the page",
+        "Saves an HLS playlist (.m3u8) on this iPhone"
+      ],
+      "limits": [
+        "On iPhone, CamDot reads public files and HLS from the link. Login-only players stay on the desktop app."
+      ],
+      "group": "Drama",
+      "engine": "page",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    },
+    {
+      "id": "generic",
+      "name": "Other HTTPS",
+      "hosts": [
+        "any other http(s) host"
+      ],
+      "status": "coming_soon",
+      "features": [
+        "Listed here. This iPhone build does not download it yet."
+      ],
+      "limits": [
+        "Not extracted or downloaded until the site is supported"
+      ],
+      "group": "Other",
+      "engine": "unavailable",
+      "local": true,
+      "price": "free",
+      "source": "bundle"
+    }
+  ]
+}

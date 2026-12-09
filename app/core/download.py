@@ -18,7 +18,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, timedelta
 from urllib.parse import urlencode, urlparse
 
-from app.core.cookies import readable_browser_cookie_spec
+from app.core.cookies import cookie_header_from_netscape, readable_browser_cookie_spec
 from app.core.jobs import StopRequested, check_stop
 from app.core.platform_icons import platform_from_extractor
 from app.core.runtime import (
@@ -43,6 +43,7 @@ from app.core.urls import (
     detect_platform,
     dramabox_play_ids,
     goodshort_play_ids,
+    hongguo_play_ids,
     is_bilibili_episode_url,
     is_bilibili_season_url,
     wetv_play_ids,
@@ -343,9 +344,14 @@ def group_series_entries(entries, *, existing_urls=None):
             season, episode = bilibili_play_ids(url)
             if not (season and episode):
                 season, episode = wetv_play_ids(url)
+            if not (season and episode):
+                season, episode = hongguo_play_ids(url)
             if season and episode:
                 host = urlparse(url).netloc or "www.bilibili.tv"
-                candidate_url = f"https://{host}/en/play/{season}"
+                if detect_platform(url) == "hongguo":
+                    candidate_url = f"https://hongguoduanju.com/detail?series_id={season}"
+                else:
+                    candidate_url = f"https://{host}/en/play/{season}"
                 if candidate_url in known:
                     movie = series_folder_for_items(episodes)
                     if movie:
@@ -369,6 +375,8 @@ def group_series_entries(entries, *, existing_urls=None):
         season, episode = bilibili_play_ids(url)
         if not (season and episode):
             season, episode = wetv_play_ids(url)
+        if not (season and episode):
+            season, episode = hongguo_play_ids(url)
         if season and episode:
             seasons.add(season)
             if not host:
@@ -383,7 +391,10 @@ def group_series_entries(entries, *, existing_urls=None):
     else:
         season_id = next(iter(seasons))
         host = host or "www.bilibili.tv"
-        season_url = f"https://{host}/en/play/{season_id}"
+        if host.endswith("hongguoduanju.com"):
+            season_url = f"https://hongguoduanju.com/detail?series_id={season_id}"
+        else:
+            season_url = f"https://{host}/en/play/{season_id}"
     known = set(existing_urls or [])
     out = []
     if season_url not in known and not any(
@@ -1254,6 +1265,16 @@ def _download_one(
     platform = detect_platform(url)
 
     if platform in WEB_FALLBACK_ONLY_PLATFORMS:
+        cookie_hdr = ""
+        if detect_platform(url) == "hongguo":
+            from app.core.cookies import cookie_header_hongguo
+
+            cookie_hdr = cookie_header_hongguo(
+                cookies_file=cookies_file,
+                cookies_browser=cookies_browser,
+            )
+        elif (cookies_file or "").strip():
+            cookie_hdr = cookie_header_from_netscape(cookies_file, "hongguoduanju")
         try:
             if download_with_fallback(
                 url,
@@ -1268,6 +1289,7 @@ def _download_one(
                 gpu_accel=gpu_accel or "auto",
                 workers=workers,
                 caption=caption,
+                cookie_header=cookie_hdr,
             ):
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))

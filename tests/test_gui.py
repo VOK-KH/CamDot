@@ -559,8 +559,8 @@ class GuiSmoke(unittest.TestCase):
     def test_add_from_clipboard_lists_supported_links(self):
         QApplication.clipboard().setText(f"look at {URLS[0]} and {URLS[1]}")
         self.window._add_from_clipboard()
-        self.assertEqual(self.window.grab_model.urls(), URLS)
         self.assertEqual(self.window.tabs.currentIndex(), 1)
+        self.assertEqual(list(self.window._grab_queue), URLS)
 
     def test_views_default_is_video_only(self):
         self.assertEqual(self.window.views.checked_kinds(), {"video"})
