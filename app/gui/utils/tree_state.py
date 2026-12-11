@@ -359,37 +359,70 @@ class TreeStateMixin:
 
     def _sync_output_tree(self, url):
         """Show the save folder as the parent and files in that folder as children."""
+        self._sync_output_trees([url])
+
+    def _queue_output_tree(self, url):
+        """During a job, fold finished-file tree syncs into one pass every ~300 ms."""
+        pending = getattr(self, "_output_tree_pending", None)
+        if pending is None:
+            pending = self._output_tree_pending = {}
+        pending[url] = None
+        timer = getattr(self, "_output_tree_timer", None)
+        if timer is None:
+            timer = self._output_tree_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(300)
+            timer.timeout.connect(self._flush_output_tree_queue)
+        if not timer.isActive():
+            timer.start()
+
+    def _flush_output_tree_queue(self):
+        timer = getattr(self, "_output_tree_timer", None)
+        if timer is not None:
+            timer.stop()
+        pending = getattr(self, "_output_tree_pending", None)
+        if not pending:
+            return
+        self._output_tree_pending = {}
+        self._sync_output_trees(list(pending))
+
+    def _sync_output_trees(self, urls):
         folder_group = self._folder_group()
         for model, table in ((self.model, self.table), (self.grab_model, self.grab_table)):
-            reel = model.package_reel(url)
-            if reel is None or is_series_package(reel):
-                continue
-            folder = self._folder_for_reel(reel)
-            # Fast path when not grouping by folder and the single output file is already known.
-            if (
-                not folder_group
-                and reel.filepath
-                and not reel.filepath.endswith((".part", ".ytdl"))
-                and os.path.isfile(reel.filepath)
-            ):
-                if reel.total and (reel.duration or reel.quality):
+            work = []
+            for url in urls:
+                reel = model.package_reel(url)
+                if reel is None or is_series_package(reel):
                     continue
-                raw = [reel.filepath]
-            else:
-                raw = [
-                    path for path in store.list_output_files(folder, reel.rid, reel.filepath)
-                    if os.path.isfile(path)
-                    and not path.endswith((".part", ".ytdl"))
-                ]
-            if not raw:
+                folder = self._folder_for_reel(reel)
+                # Fast path when not grouping by folder and the single output file is already known.
+                if (
+                    not folder_group
+                    and reel.filepath
+                    and not reel.filepath.endswith((".part", ".ytdl"))
+                    and os.path.isfile(reel.filepath)
+                ):
+                    if reel.total and (reel.duration or reel.quality):
+                        continue
+                    raw = [reel.filepath]
+                else:
+                    raw = [
+                        path for path in store.list_output_files(folder, reel.rid, reel.filepath)
+                        if os.path.isfile(path)
+                        and not path.endswith((".part", ".ytdl"))
+                    ]
+                if raw:
+                    work.append((url, folder, raw))
+            if not work:
                 continue
 
-            def _apply():
+            def _apply(model=model, work=work):
                 # Model reset already rebuilds the tree; skip proxy.invalidate
                 # so background progress does not thrash scroll.
-                model.attach_output_files(
-                    url, folder, raw, expand=False, folder_group=folder_group,
-                )
+                for url, folder, raw in work:
+                    model.attach_output_files(
+                        url, folder, raw, expand=False, folder_group=folder_group,
+                    )
 
             # Never collapseAll here — background progress must keep movie folders open.
             self._with_tree_expansion(table, _apply)
@@ -457,6 +490,11 @@ class TreeStateMixin:
         if QApplication.activeModalWidget() is not None:
             return False
         entries = []
+        # Finished files whose duration/quality could not be read (non-MP4, odd
+        # containers) are probed once per session, not on every 2 s poll.
+        probed = getattr(self, "_disk_probed_urls", None)
+        if probed is None:
+            probed = self._disk_probed_urls = set()
         for url in self.model.urls():
             pkg = self.model.package_reel(url)
             if pkg is None or pkg.variant or is_series_package(pkg):
@@ -467,7 +505,7 @@ class TreeStateMixin:
                 and pkg.filepath
                 and not pkg.filepath.endswith((".part", ".ytdl"))
                 and pkg.total
-                and (pkg.duration or pkg.quality)
+                and (pkg.duration or pkg.quality or (url, pkg.filepath) in probed)
                 and os.path.isfile(pkg.filepath)
             ):
                 continue
@@ -491,11 +529,14 @@ class TreeStateMixin:
         )
         changed = False
         series_touched = set()
+        tree_urls = []
         for item in reconciled:
             url = item.get("url") or ""
             pkg = self.model.package_reel(url)
             if pkg is None:
                 continue
+            if item.get("status") == "done" and item.get("filepath"):
+                probed.add((url, item["filepath"]))
             if is_series_package(pkg):
                 # Root % / status are computed from episodes; don't overwrite from disk.
                 series_touched.add(pkg.series_url or pkg.url)
@@ -534,9 +575,12 @@ class TreeStateMixin:
                 if after != before:
                     changed = True
                     if event["status"] == "done":
-                        self._sync_output_tree(url)
+                        tree_urls.append(url)
                     if pkg.series_url:
                         series_touched.add(pkg.series_url)
+        if tree_urls:
+            # One expand-state walk for the whole batch, not one per finished row.
+            self._sync_output_trees(tree_urls)
         for series_url in series_touched:
             self.model._touch_series_package(series_url)
         if changed or series_touched:

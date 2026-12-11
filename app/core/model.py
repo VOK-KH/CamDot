@@ -665,7 +665,7 @@ class ReelModel(QAbstractTableModel):
         if reel.variant in _KIND_ICONS:
             return self._kind_icon(reel.variant)
         if is_series_package(reel) or (
-            not reel.variant and package_has_children(self._reels, reel.url)
+            not reel.variant and self.has_variant_rows(reel.url)
         ):
             return icons.icon("folder", KIND_ICON_COLORS["folder"], 16)
         if not reel.variant and getattr(reel, "series_url", ""):
@@ -715,8 +715,15 @@ class ReelModel(QAbstractTableModel):
         self._row_by_url = {}
         self._series_rows_by_url = {}
         self._series_pkg_row_by_url = {}
+        # url -> every row index, and url -> variant reels: progress events and
+        # paint-time data() look these up per row, so keep them O(1).
+        self._rows_by_url = {}
+        self._variants_by_url = {}
         for row, reel in enumerate(self._reels):
             self._row_by_key[reel_key(reel.url, reel.variant)] = row
+            self._rows_by_url.setdefault(reel.url, []).append(row)
+            if reel.variant:
+                self._variants_by_url.setdefault(reel.url, []).append(reel)
             if reel.url not in self._row_by_url or not reel.variant:
                 self._row_by_url[reel.url] = row
             if is_series_package(reel):
@@ -732,6 +739,7 @@ class ReelModel(QAbstractTableModel):
         seen = set(self._row_by_key)
         last = len(COLUMNS) - 1
         dirty_rows = []
+        regroup = False
         for entry in entries:
             data = dict(entry) if isinstance(entry, dict) else {"url": entry}
             url = data.pop("url", "")
@@ -759,6 +767,8 @@ class ReelModel(QAbstractTableModel):
                             continue
                         setattr(reel, field, value)
                         changed = True
+                        if field == "series_url":
+                            regroup = True
                 if data.get("duration") is not None and not reel.duration:
                     reel.duration = data["duration"]
                     changed = True
@@ -768,6 +778,8 @@ class ReelModel(QAbstractTableModel):
             if key not in seen:
                 seen.add(key)
                 additions.append(Reel(url, **data))
+        if regroup:
+            self._reindex()
         if dirty_rows:
             self.dataChanged.emit(
                 self.index(min(dirty_rows), 0),
@@ -875,7 +887,24 @@ class ReelModel(QAbstractTableModel):
         return self._reels[row]
 
     def _rows_for_url(self, url):
+        indexed = getattr(self, "_rows_by_url", None)
+        if indexed is not None:
+            return list(indexed.get(url, ()))
         return [index for index, reel in enumerate(self._reels) if reel.url == url]
+
+    def has_variant_rows(self, url):
+        """True when a link has Video/Audio/Image rows under its package."""
+        indexed = getattr(self, "_variants_by_url", None)
+        if indexed is not None:
+            return bool(indexed.get(url))
+        return package_has_children(self._reels, url)
+
+    def series_package_for(self, series_url):
+        """The movie/series folder row for ``series_url``, or None."""
+        row = (getattr(self, "_series_pkg_row_by_url", None) or {}).get(series_url)
+        if row is not None and 0 <= row < len(self._reels):
+            return self._reels[row]
+        return None
 
     def _active_variants(self, url):
         """Kinds included in the download job, or None when every child row counts."""
@@ -886,7 +915,11 @@ class ReelModel(QAbstractTableModel):
         return kinds if kinds else None
 
     def _variant_rows(self, url, active_only=False):
-        rows = [reel for reel in self._reels if reel.url == url and reel.variant]
+        indexed = getattr(self, "_variants_by_url", None)
+        if indexed is not None:
+            rows = list(indexed.get(url, ()))
+        else:
+            rows = [reel for reel in self._reels if reel.url == url and reel.variant]
         if not active_only:
             return rows
         active = self._active_variants(url)
@@ -945,7 +978,7 @@ class ReelModel(QAbstractTableModel):
                 return reel.percent
             total = sum(self._display_percent(child) for child in children)
             return total / len(children)
-        if reel.variant or not package_has_children(self._reels, reel.url):
+        if reel.variant or not self.has_variant_rows(reel.url):
             return 100.0 if reel.status == "done" else reel.percent
         children = self._variant_rows(reel.url, active_only=True)
         if not children:
@@ -1650,8 +1683,13 @@ class ReelFilterProxy(QSortFilterProxyModel):
             return True
         reel = model.reel_at(row)
         if not reel.variant and self._tree_mode:
-            for other in model._reels:
-                if other.url == reel.url and other.variant and self._reel_matches(other):
+            variants = getattr(model, "_variants_by_url", None)
+            others = (
+                variants.get(reel.url, ()) if variants is not None
+                else [other for other in model._reels if other.url == reel.url and other.variant]
+            )
+            for other in others:
+                if self._reel_matches(other):
                     return True
         if not self._reel_matches(reel):
             return False
@@ -1665,13 +1703,19 @@ class ReelFilterProxy(QSortFilterProxyModel):
             and not is_series_package(reel)
             and not reel.variant
         ):
-            parent_pkg = next(
-                (
-                    other for other in model._reels
-                    if is_series_package(other) and other.series_url == reel.series_url
-                ),
-                None,
-            )
+            if getattr(model, "_series_pkg_row_by_url", None) is not None:
+                # Indexed by ``series_url or url`` of each series package row.
+                parent_pkg = model.series_package_for(reel.series_url)
+                if parent_pkg is not None and parent_pkg.series_url != reel.series_url:
+                    parent_pkg = None
+            else:
+                parent_pkg = next(
+                    (
+                        other for other in model._reels
+                        if is_series_package(other) and other.series_url == reel.series_url
+                    ),
+                    None,
+                )
             if parent_pkg is not None and not parent_pkg.expanded:
                 return False
         return True

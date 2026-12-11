@@ -211,12 +211,17 @@ class JobRunnerMixin:
         on_list = self.model.apply_event(url, event)
         status = event.get("status")
         if on_grab or on_list:
-            if status in (None, "downloading"):
+            # While a job streams events, the counter/overview/views rebuild
+            # (a walk over every row) runs at most every 250 ms.
+            if status in (None, "downloading") or self._thread is not None:
                 self._schedule_progress_ui()
             else:
                 self._update_counter()
         if event.get("filepath") or status == "done":
-            self._sync_output_tree(url)
+            if self._thread is not None:
+                self._queue_output_tree(url)
+            else:
+                self._sync_output_tree(url)
         if on_list:
             if status in ("done", "failed", "cancelled") and self._thread is None:
                 self._flush_store()
@@ -490,9 +495,10 @@ class JobRunnerMixin:
             prior_dir = (pkg.save_dir if pkg else "") or self._output_root()
             self._append_log(f"Expanding series into episodes: {season_url}")
             try:
-                entries = list_bilibili_season_entries(
+                entries = self._off_ui(
+                    list_bilibili_season_entries,
                     season_url,
-                    log=self._append_log,
+                    log=self._log_from_any_thread,
                     cookies_browser=speed.get("cookies_browser", ""),
                     cookies_file=speed.get("cookies_file", ""),
                 )
@@ -668,7 +674,7 @@ class JobRunnerMixin:
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.log_line.connect(self._append_log)
+        worker.log_line.connect(self._queue_log)
         worker.waiting_login.connect(self._on_waiting_login)
         worker.urls_ready.connect(self._enqueue_grab_urls if merge else self.set_urls)
         worker.progress.connect(self._on_progress)
@@ -736,6 +742,7 @@ class JobRunnerMixin:
 
     @Slot(str)
     def _on_finished(self, message):
+        self._flush_output_tree_queue()
         if message:
             self._append_log(message)
         grab_ok = self._grab_run_succeeded(message)
