@@ -536,7 +536,7 @@ class GuiSmoke(unittest.TestCase):
         self.assertIsNotNone(menu)
         self.assertEqual(
             [a.text() for a in menu.actions()],
-            ["Paste links…", "Add links from the clipboard", "Open download folder"],
+            ["Paste links…", "Add links from the clipboard", "Browse DramaBox…", "Open download folder"],
         )
         for action in menu.actions():
             self.assertFalse(action.icon().isNull(), action.text())

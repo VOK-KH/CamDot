@@ -636,6 +636,21 @@ def relocate_artifacts(source_dir, media_kinds=None):
     return found
 
 
+def matches_id(name, rid):
+    """True when a saved file's name carries this item's id."""
+    return f"[{rid}]" in name or name.startswith(f"{rid}.") or name.startswith(f"{rid} ")
+
+
+def _report_saved_file(url, files, on_progress):
+    """Tell the row which file is its own; episodes of one series share a folder."""
+    rid = reel_id(url)
+    own = [path for path in files if matches_id(os.path.basename(path), rid)]
+    if not own and len(files) == 1:
+        own = files
+    if own:
+        on_progress(url, {"filepath": own[0]})
+
+
 def _number(value):
     if value in (None, "", "NA", "None", "none"):
         return None
@@ -1294,8 +1309,7 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
@@ -1390,8 +1404,7 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
@@ -1410,8 +1423,7 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
@@ -1439,15 +1451,13 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
             on_progress(url, {"status": "cancelled"})
             raise
-    if relocated:
-        on_progress(url, {"filepath": relocated[0]})
+    _report_saved_file(url, relocated, on_progress)
     on_progress(url, {"status": "done" if code == 0 else "failed", "code": code})
     return code
 

@@ -1463,6 +1463,8 @@ def collect_entries(
         ]
         if not entries:
             web_info = extract_web_media(url, cookie_header=cookie_hdr)
+            if web_info and web_info.get("dramabox_error") == "locked":
+                raise ValueError("DramaBox has no free episodes at this link.")
             if web_info:
                 entries = [
                     entry_from_url(

@@ -285,8 +285,9 @@ PLATFORM_CATALOG = [
         "features": [
             "Short drama series and episode pages",
             "yt-dlp + curl_cffi / Next.js / HLS stream fallback",
+            "Search and trending lists in Tools → Browse DramaBox",
         ],
-        "limits": [],
+        "limits": ["Free episodes only; locked episodes are skipped"],
     },
     {
         "id": "netshort",

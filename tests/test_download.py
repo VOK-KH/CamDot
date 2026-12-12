@@ -1,5 +1,6 @@
 """Tests for the download helpers (no network, no yt-dlp process)."""
 import json
+import io
 import os
 import tempfile
 import unittest
@@ -41,6 +42,10 @@ from app.core.download import (
     source_folder_name,
     twitter_status_id,
 )
+
+
+# Smallest file the downloader accepts as a complete MP4: ftyp + moov.
+WHOLE_MP4 = b"\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00\x00\x00\x00\x08moov"
 
 
 class ReadUrls(unittest.TestCase):
@@ -659,6 +664,17 @@ class RelocateSidecars(unittest.TestCase):
 
 
 class RelocateArtifacts(unittest.TestCase):
+    def test_row_gets_its_own_file_from_a_shared_series_folder(self):
+        from app.core.download import _report_saved_file
+
+        events = []
+        files = [os.path.join("demo", name) for name in ("Demo E1 [11].mp4", "Demo E2 [22].mp4")]
+        report = lambda _url, event: events.append(event)
+        _report_saved_file("https://example.com/video/22", files, report)
+        _report_saved_file("https://example.com/video/33", files, report)  # Not among them.
+        _report_saved_file("https://example.com/video/33", files[:1], report)  # Only candidate.
+        self.assertEqual(events, [{"filepath": files[1]}, {"filepath": files[0]}])
+
     def test_finds_media_in_kind_subfolders(self):
         with tempfile.TemporaryDirectory() as folder:
             layout = {
@@ -777,7 +793,10 @@ class InstagramCaptionFilename(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as folder:
             with patch("app.core.web_media.extract_web_media", return_value=info):
-                with patch("app.core.web_media.fetch_bytes", return_value=b"\x00\x00\x00\x18ftypmp42"):
+                with patch(
+                    "app.core.web_media.urllib.request.urlopen",
+                    side_effect=lambda *_a, **_k: io.BytesIO(WHOLE_MP4),
+                ):
                     ok = download_with_fallback(
                         "https://www.instagram.com/reel/De3YO83RM7p/",
                         folder,
@@ -792,7 +811,7 @@ class WebMediaFallbackDownload(unittest.TestCase):
     def test_drama_and_suno_fallback_downloads_when_ytdlp_unavailable(self):
         from app.core.web_media import download_with_fallback
 
-        video_bytes = b"\x00\x00\x00\x18ftypmp42fakevideo"
+        video_bytes = WHOLE_MP4
         audio_bytes = b"ID3fakeaudiomp3"
         html_page = (
             '<html><head>'
@@ -913,7 +932,7 @@ class WebMediaFallbackDownload(unittest.TestCase):
         catalog_ids = [entry["id"] for entry in active_platforms()]
         self.assertEqual(set(platform_sample_urls), set(catalog_ids))
 
-        fake_mp4 = b"\x00\x00\x00\x18ftypmp42fakevideo"
+        fake_mp4 = WHOLE_MP4
         fake_mp3 = b"ID3fakemp3audio"
 
         class FakeResp:

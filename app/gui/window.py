@@ -177,6 +177,7 @@ from app.gui.worker import (
     AppUpdateMixin,
     GrabberSyncMixin,
     JobRunnerMixin,
+    MergeMixin,
 )
 
 
@@ -190,6 +191,7 @@ class MainWindow(
     SettingsStateMixin,
     GrabberSyncMixin,
     JobRunnerMixin,
+    MergeMixin,
     AppUpdateMixin,
     QMainWindow,
 ):
@@ -229,6 +231,8 @@ class MainWindow(
         self._frame_cursor = None
         self._thread = None
         self._worker = None
+        self._merge_job = None
+        self._merge_dialog = None
         self._collecting = False
         self._grabber_job = False
         self._restoring_list = False

@@ -43,16 +43,16 @@ def _new_device_id() -> str:
     return str(1_000_000_000_000_000_000 + random.getrandbits(63) % 8_000_000_000_000_000_000)
 
 
-def _device_ids(*, fresh=False):
+def _device_ids():
     global _device_id, _install_id
-    if fresh or _device_id is None:
+    if _device_id is None:
         _device_id = _new_device_id()
         _install_id = _new_device_id()
     return _device_id, _install_id
 
 
-def _common_query(*, fresh=False):
-    device_id, install_id = _device_ids(fresh=fresh)
+def _common_query():
+    device_id, install_id = _device_ids()
     return {
         "aid": "8662",
         "app_name": "novelread",
@@ -152,55 +152,49 @@ def _parse_api_json(raw: bytes | str):
 def _post_signed(
     path: str, body: dict, *, timeout=30, cookie_header="",
 ) -> dict | None:
+    """POST to each API host once; `timeout` is the budget for all of them together.
+
+    An empty or error answer is a refusal, so the same host is never asked twice.
+    """
     body_bytes = json.dumps(body, separators=(",", ":")).encode("utf-8")
-    last_err = None
+    deadline = time.monotonic() + timeout
     for host in _API_HOSTS:
-        for fresh in (False, True):
-            q = _common_query(fresh=fresh)
-            q["_rticket"] = str(int(time.time() * 1000))
-            qs = urlencode(q)
-            headers = dict(_app_headers())
-            headers["Host"] = host.split("://", 1)[-1].split("/", 1)[0]
-            sig = _sign_request(qs, body_bytes, time.time())
-            for key, val in sig.items():
-                if val:
-                    headers[key] = val
-            if cookie_header:
-                headers["Cookie"] = cookie_header
-            url = host.rstrip("/") + path
-            for attempt in range(3):
-                if attempt:
-                    time.sleep(1.5 * attempt)
-                try:
-                    from curl_cffi import requests as curl_requests
-
-                    resp = curl_requests.post(
-                        url,
-                        params=q,
-                        data=body_bytes,
-                        headers=headers,
-                        timeout=timeout,
-                        impersonate="chrome",
-                    )
-                    if resp.status_code == 200 and resp.content:
-                        parsed = _parse_api_json(resp.content)
-                        if parsed is not None:
-                            return parsed
-                    last_err = f"empty_or_error status={resp.status_code}"
-                except Exception as exc:
-                    last_err = str(exc)
-                try:
-                    import requests
-
-                    resp = requests.post(url, params=q, data=body_bytes, headers=headers, timeout=timeout)
-                    if resp.status_code == 200 and resp.content:
-                        parsed = _parse_api_json(resp.content)
-                        if parsed is not None:
-                            return parsed
-                    last_err = f"requests empty status={resp.status_code}"
-                except Exception as exc:
-                    last_err = str(exc)
+        q = _common_query()
+        q["_rticket"] = str(int(time.time() * 1000))
+        headers = dict(_app_headers())
+        headers["Host"] = host.split("://", 1)[-1].split("/", 1)[0]
+        for key, val in _sign_request(urlencode(q), body_bytes, time.time()).items():
+            if val:
+                headers[key] = val
+        if cookie_header:
+            headers["Cookie"] = cookie_header
+        for post in (_curl_post, _requests_post):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                resp = post(
+                    host + path, params=q, data=body_bytes, headers=headers, timeout=remaining,
+                )
+            except Exception:
+                continue  # Never reached the host: the other client may.
+            parsed = _parse_api_json(resp.content) if resp.status_code == 200 else None
+            if parsed is not None:
+                return parsed
+            break
     return None
+
+
+def _curl_post(url, **options):
+    from curl_cffi import requests as curl_requests
+
+    return curl_requests.post(url, impersonate="chrome", **options)
+
+
+def _requests_post(url, **options):
+    import requests
+
+    return requests.post(url, **options)
 
 
 def _unescape_stream_url(url: str) -> str:

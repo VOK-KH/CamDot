@@ -304,6 +304,20 @@ class RowActionsMixin:
             return
         self._add_links_in_background(links, unusable)
 
+    def _browse_dramabox(self):
+        """Pick dramas from the DramaBox lists; the grabber then lists their free episodes."""
+        from app.gui.dialogs.dramabox import DramaBoxDialog
+
+        dialog = DramaBoxDialog(
+            self._settings.value("dramabox_language", "en", str), self)
+        accepted = self._run_modal_dialog(dialog.exec)
+        self._settings.setValue("dramabox_language", dialog.language())
+        urls = dialog.selected_urls() if accepted else []
+        dialog.deleteLater()
+        if urls:
+            self.tabs.setCurrentIndex(TAB_GRABBER)
+            self._add_links_in_background(urls)
+
     def _add_links_in_background(self, links, unusable=0):
         """Hand a batch to the grabber queue: analyzed one by one, no modal per link."""
         self._grab_manual = True

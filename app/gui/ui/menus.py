@@ -175,6 +175,7 @@ class WindowMenusMixin:
         for icon_name, text, slot in (
             ("collect", "Paste links…", self._add_links),
             ("link", "Add links from the clipboard", self._add_from_clipboard),
+            ("globe", "Browse DramaBox…", self._browse_dramabox),
             ("folder", "Open download folder", self._open_folder),
         ):
             action = menu.addAction(tr(text))
@@ -792,6 +793,8 @@ class WindowMenusMixin:
             checkable=True)
         self._action(
             tools_menu, "Show grabber &monitor", self._show_grab_monitor, None, "activity")
+        self._action(
+            tools_menu, "Browse &DramaBox…", self._browse_dramabox, None, "globe")
         self.act_speedtest = self._action(
             tools_menu, "Speed &test", self._start_speedtest, None, "globe")
         tools_menu.addSeparator()
@@ -878,6 +881,9 @@ class WindowMenusMixin:
             open_label = "Open in browser" if grabber else "Open reel in browser"
             self._context_action(menu, open_label, self._open_selected, "external")
             if not grabber:
+                merge = self._context_action(
+                    menu, "Merge episodes…", self._merge_selected, "collect")
+                merge.setEnabled(len(self._merge_rows()) > 1)
                 self._context_action(
                     menu, "Show downloaded file", self._reveal_selected, "folder")
                 self._context_action(
