@@ -103,6 +103,58 @@ def state_dir():
     return path
 
 
+def tools_dir():
+    """Per-user folder for optional helper programs (e.g. PhantomJS for iQIYI)."""
+    return os.path.join(state_dir(), "tools")
+
+
+def _has_program(folder):
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        if sys.platform == "win32":
+            if name.lower().endswith(".exe"):
+                return True
+        elif os.access(path, os.X_OK):
+            return True
+    return False
+
+
+def add_tools_to_path():
+    """Put helper programs under :func:`tools_dir` on PATH so yt-dlp finds them.
+
+    Looks for executables at the top level and in ``*/bin`` (the layout of an
+    unzipped PhantomJS release). Child yt-dlp processes inherit the new PATH.
+    Returns the folders added.
+    """
+    root = tools_dir()
+    if not os.path.isdir(root):
+        return []
+    candidates = [root]
+    for name in sorted(os.listdir(root)):
+        sub = os.path.join(root, name)
+        if os.path.isdir(sub):
+            candidates.append(sub)
+            if os.path.isdir(os.path.join(sub, "bin")):
+                candidates.append(os.path.join(sub, "bin"))
+    current = os.environ.get("PATH", "")
+    parts = [p for p in current.split(os.pathsep) if p]
+    known = {os.path.normcase(os.path.normpath(p)) for p in parts}
+    added = []
+    for folder in candidates:
+        if not _has_program(folder):
+            continue
+        key = os.path.normcase(os.path.normpath(folder))
+        if key in known:
+            continue
+        known.add(key)
+        added.append(folder)
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added + parts)
+    return added
+
+
 def gui_settings_path():
     """INI file for GUI settings under AppData (not the Windows registry)."""
     return os.path.join(state_dir(), "gui.ini")

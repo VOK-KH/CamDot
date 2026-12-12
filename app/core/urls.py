@@ -574,6 +574,11 @@ def dramabox_play_ids(url):
         return "", ""
     parts = urlparse(_with_scheme(url))
     segments = [s for s in _segments(parts.path)]
+    if segments and segments[0].lower() in ("play", "share", "video"):
+        # App share links (sharet.dramabox.com/play?bid=…&cid=…) open the whole series.
+        bid = (parse_qs(parts.query).get("bid") or [""])[0].strip()
+        if bid.isdigit():
+            return bid, ""
     if len(segments) >= 2 and segments[0].lower() in ("movie", "drama", "book"):
         book_id = segments[1].split("_", 1)[0].split("-", 1)[0].strip()
         return book_id, ""
@@ -821,6 +826,9 @@ def _classify_movie_drama(parts):
             return FEED
         if segments and segments[0] == "episode":
             return SINGLE
+    if any(host == h or host.endswith("." + h) for h in DRAMABOX_HOSTS):
+        if segments and segments[0] in ("play", "share", "video") and query.get("bid", "").isdigit():
+            return FEED
     if any(k in query for k in ("ep", "episode", "chapter", "episode_id", "chapter_id", "vid")):
         return SINGLE
     if _DRAMA_EP_SLUG_RE.search(parts.path or ""):

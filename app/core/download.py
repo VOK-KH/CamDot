@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -411,6 +412,9 @@ def group_series_entries(entries, *, existing_urls=None):
             "uploader": movie,
             "series": movie,
             "series_url": season_url,
+            "series_total": max(
+                (int(row.get("series_total") or 0) for row in episodes), default=0,
+            ),
             "package_kind": "series",
             "platform": platform,
             "status": "queued",
@@ -1249,6 +1253,11 @@ def tiktok_missing_file_hint(line, *, cookies_browser="", cookies_file=""):
     )
 
 
+# _download_one result for an episode the site refused as locked just now.
+LOCKED_CODE = 75
+LOCKED_RETRY_DELAY = 5.0
+
+
 def _download_one(
     url, output_dir, fragments, archive_path, ffmpeg_location,
     log, on_progress, should_stop, group, cookies_browser="",
@@ -1275,6 +1284,7 @@ def _download_one(
             )
         elif (cookies_file or "").strip():
             cookie_hdr = cookie_header_from_netscape(cookies_file, "hongguoduanju")
+        locked = []
         try:
             if download_with_fallback(
                 url,
@@ -1290,6 +1300,7 @@ def _download_one(
                 workers=workers,
                 caption=caption,
                 cookie_header=cookie_hdr,
+                on_locked=lambda: locked.append(url),
             ):
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
@@ -1302,7 +1313,7 @@ def _download_one(
             on_progress(url, {"status": "cancelled"})
             raise
         on_progress(url, {"status": "failed", "code": 1})
-        return 1
+        return LOCKED_CODE if locked else 1
 
     fetch_url = url
     if platform == "tiktok":
@@ -1583,9 +1594,10 @@ def download_urls(
     if gpu_accel:
         extra_kw["gpu_accel"] = gpu_accel
         extra_kw["workers"] = active_workers
+    locked_urls = []
     with ThreadPoolExecutor(max_workers=active_workers) as pool:
-        futures = {
-            pool.submit(
+        def submit(url):
+            return pool.submit(
                 _download_one,
                 url, output_dir, fragments, archive_path, ffmpeg_location,
                 log, on_progress, should_stop, group, cookies_browser,
@@ -1598,19 +1610,34 @@ def download_urls(
                 channel,
                 caption=(url_titles or {}).get(url, ""),
                 **extra_kw,
-            ): url
-            for url in urls
-        }
+            )
+
+        futures = {submit(url): url for url in urls}
         pending = set(futures)
+        retried = False
         try:
             while pending:
                 done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
                 for future in done:
                     if future.exception() is not None:
                         raise future.exception()
-                    if future.result() != 0:
+                    code = future.result()
+                    if code == LOCKED_CODE and not retried:
+                        locked_urls.append(futures[future])
+                    elif code != 0:
                         failures += 1
                 check_stop(should_stop)
+                if not pending and locked_urls and not retried:
+                    # The site's "locked" answer changes between requests: ask once more.
+                    retried = True
+                    log(f"Trying {len(locked_urls)} locked episode(s) once more…")
+                    resume_at = time.monotonic() + LOCKED_RETRY_DELAY
+                    while time.monotonic() < resume_at:
+                        check_stop(should_stop)
+                        time.sleep(0.2)
+                    again = {submit(url): url for url in locked_urls}
+                    futures.update(again)
+                    pending = set(again)
         except StopRequested:
             for future in futures:
                 future.cancel()

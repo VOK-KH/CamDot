@@ -1469,6 +1469,51 @@ class HongguoHelpers(unittest.TestCase):
         self.assertEqual(merged[1]["vid"], "v1_bbbbbbbbbbbbbbbbbbbb")
         self.assertEqual(merged[1]["index"], 2)
 
+    def test_episode_number_uses_collected_order_beyond_ssr_list(self):
+        import tempfile
+        from unittest import mock
+
+        from app.core import web_media
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "order.json")
+            with mock.patch.object(web_media, "_hongguo_order_path", return_value=path), \
+                    mock.patch.object(web_media, "_urllib_is_mocked", return_value=False), \
+                    mock.patch.dict(web_media._HONGGUO_EPISODE_ORDER, clear=True):
+                ssr = ["v1_a", "v1_b", "v1_c"]
+                full = ssr + ["v1_d", "v1_e", "v1_f"]
+                self.assertEqual(web_media.hongguo_episode_number("s1", "v1_e", ssr), 0)
+                web_media.hongguo_remember_episode_order("s1", full)
+                self.assertEqual(web_media.hongguo_episode_number("s1", "v1_e", ssr), 5)
+                # A shorter list (series page SSR) must not replace the full order.
+                web_media.hongguo_remember_episode_order("s1", ssr)
+                self.assertEqual(web_media.hongguo_episode_number("s1", "v1_f", ssr), 6)
+                # A new process reads the saved order back from disk.
+                web_media._HONGGUO_EPISODE_ORDER.clear()
+                self.assertEqual(web_media.hongguo_episode_number("s1", "v1_d", ssr), 4)
+                self.assertEqual(web_media.hongguo_episode_number("s2", "v1_x", ()), 0)
+
+    def test_episode_numbers_from_player_page_json_ld(self):
+        from app.core.web_media import (
+            _hongguo_apply_episode_numbers,
+            hongguo_episode_number,
+            hongguo_episode_numbers_from_html,
+        )
+
+        a, b, c, d = (f"v1_{ch * 24}" for ch in "abcd")
+        html = (
+            '{"@type":"TVEpisode","@id":"https://hongguoduanju.com/player/7/' + a
+            + '#episode","name":"S 第1集","description":"x","url":"u","episodeNumber":1},'
+            '{"@type":"TVEpisode","@id":"https://hongguoduanju.com/player/7/' + c
+            + '#episode","episodeNumber":7,"name":"S 第7集"}'
+        )
+        numbers = hongguo_episode_numbers_from_html(html)
+        self.assertEqual(numbers, {a: 1, c: 7})
+        rows = [{"vid": c, "index": 2}, {"vid": a, "index": 1}, {"vid": d, "index": 3}]
+        out = _hongguo_apply_episode_numbers(rows, numbers)
+        self.assertEqual([(r["vid"], r["index"]) for r in out], [(a, 1), (c, 7), (d, 8)])
+        self.assertEqual(hongguo_episode_number("", c, [a, b], html), 7)
+
     def test_fallback_stream_reports_locked_episodes(self):
         from app.core.web_media import _fetch_hongguo_fallback_stream
 

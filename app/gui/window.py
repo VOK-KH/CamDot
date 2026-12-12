@@ -134,6 +134,7 @@ from app.core.fonts import parse_families, setup_app_font, ui_font
 from app.core.i18n import apply_language, tr
 from app.core.runtime import (
     APP_NAME,
+    add_tools_to_path,
     append_app_log,
     collect_csv_path,
     gui_settings,
@@ -408,6 +409,7 @@ class MainWindow(
 
 def run_gui(argv=None):
     quiet_qt_logs()
+    add_tools_to_path()
     argv = argv if argv is not None else sys.argv
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName(APP_NAME)

@@ -19,12 +19,13 @@ import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from app.core.jobs import StopRequested, check_stop
 from app.core.runtime import resolve_ffmpeg
 from app.core.sysinfo import ffmpeg_hwaccel_args
 from app.core.urls import (
+    MOVIE_DRAMA_PLATFORMS,
     detect_platform,
     dramabox_play_ids,
     flickreels_play_ids,
@@ -833,6 +834,23 @@ def _parse_dramabox_next_data(page_html):
     return book_info, chapters, chapter_id, free_source
 
 
+_DRAMABOX_PREVIEW_RE = re.compile(r"\.\d+s\.(?:mp4|m3u8)(?:[?#]|$)", re.IGNORECASE)
+
+
+def _dramabox_chapter_locked(chapter):
+    """True for a paid chapter: the site lists it with ``unlock: false`` and no stream."""
+    if not isinstance(chapter, dict):
+        return False
+    if chapter.get("mp4") or chapter.get("m3u8Url"):
+        return False
+    return chapter.get("unlock") is False
+
+
+def _dramabox_is_preview(stream_url):
+    """DramaBox serves paid episodes as short teasers named ``….720p.nav2.15s.mp4``."""
+    return bool(_DRAMABOX_PREVIEW_RE.search(urlparse(stream_url or "").path + "?"))
+
+
 def _dramabox_media_info(url, page_html="", final_url="", opener=None, timeout=15):
     book_id, chapter_id = dramabox_play_ids(url)
     if not book_id and not chapter_id and final_url and final_url != url:
@@ -876,6 +894,13 @@ def _dramabox_media_info(url, page_html="", final_url="", opener=None, timeout=1
         return None
 
     book_name = str(book_info.get("bookName") or "").strip()
+    if _dramabox_is_preview(stream_url):
+        return {
+            "id": target_id or book_id or "dramabox",
+            "title": f"{book_name} E{ep_num}" if book_name else (target_id or book_id),
+            "media": [],
+            "dramabox_error": "locked",
+        }
     raw_dur = chosen.get("duration") if isinstance(chosen, dict) else None
     dur = None
     if raw_dur not in (None, ""):
@@ -917,6 +942,185 @@ def _hongguo_episode_counts(series_detail):
 
 
 _HONGGUO_VID_RE = re.compile(r"v1_[A-Za-z0-9_-]{20,}")
+
+# Full episode order per series, found while collecting. The series page SSR only
+# lists the first few vids, so the download step needs this to number episodes
+# found on player pages (otherwise they all fall back to EP01).
+_HONGGUO_EPISODE_ORDER = {}
+_HONGGUO_ORDER_FILE = "hongguo-episode-order.json"
+_HONGGUO_ORDER_KEEP = 200
+_HONGGUO_EXTRA_PAGE_READS = 3
+
+
+def _hongguo_order_path():
+    try:
+        from app.core.runtime import state_dir
+
+        return os.path.join(state_dir(), _HONGGUO_ORDER_FILE)
+    except Exception:
+        return ""
+
+
+def _hongguo_load_order_file():
+    path = _hongguo_order_path()
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key, numbers in data.items():
+        if not isinstance(numbers, dict):
+            continue
+        clean = {}
+        for vid, num in numbers.items():
+            try:
+                value = int(num)
+            except (TypeError, ValueError):
+                continue
+            if vid and value > 0:
+                clean[str(vid)] = value
+        if clean:
+            out[str(key)] = clean
+    return out
+
+
+def hongguo_remember_episode_order(series_id, numbers, *, persist=True):
+    """Remember vid -> episode number for ``series_id`` (memory + state file).
+
+    ``numbers`` is a dict, or a list of vids in episode order (1-based).
+    """
+    series_id = str(series_id or "").strip()
+    if isinstance(numbers, dict):
+        incoming = {str(k): int(v) for k, v in numbers.items() if k and int(v or 0) > 0}
+    else:
+        incoming = {str(v): i for i, v in enumerate(numbers or (), start=1) if v}
+    if not series_id or not incoming:
+        return
+    merged = dict(_HONGGUO_EPISODE_ORDER.get(series_id) or {})
+    if len(incoming) >= len(merged):
+        merged.update(incoming)
+    else:
+        for vid, num in incoming.items():
+            merged.setdefault(vid, num)
+    _HONGGUO_EPISODE_ORDER[series_id] = merged
+    if not persist or _urllib_is_mocked():
+        return
+    path = _hongguo_order_path()
+    if not path:
+        return
+    data = _hongguo_load_order_file()
+    data.pop(series_id, None)
+    data[series_id] = merged
+    while len(data) > _HONGGUO_ORDER_KEEP:
+        data.pop(next(iter(data)))
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+_HONGGUO_LD_EPISODE_RE = re.compile(
+    r'/player/\d+/(v1_[A-Za-z0-9_-]{20,})#episode"[^{}]{0,4000}?"episodeNumber"\s*:\s*(\d+)'
+)
+
+
+def hongguo_episode_numbers_from_html(*html_chunks):
+    """Map vid -> episode number from player-page JSON-LD ``TVEpisode`` entries."""
+    numbers = {}
+    for html in html_chunks:
+        if not html:
+            continue
+        for vid, num in _HONGGUO_LD_EPISODE_RE.findall(html):
+            try:
+                value = int(num)
+            except ValueError:
+                continue
+            if value > 0:
+                numbers.setdefault(vid, value)
+    return numbers
+
+
+def _hongguo_apply_episode_numbers(episodes, numbers):
+    """Renumber and sort episodes by the site's own episode numbers when known."""
+    if not episodes or not numbers:
+        return list(episodes or [])
+    rows = [dict(ep) for ep in episodes]
+    if not any(str(row.get("vid")) in numbers for row in rows):
+        return rows
+    known = sorted(
+        (row for row in rows if str(row.get("vid")) in numbers),
+        key=lambda row: numbers[str(row.get("vid"))],
+    )
+    unknown = [row for row in rows if str(row.get("vid")) not in numbers]
+    for row in known:
+        row["index"] = numbers[str(row.get("vid"))]
+    used = {row["index"] for row in known}
+    next_num = max(used) + 1
+    for row in unknown:
+        while next_num in used:
+            next_num += 1
+        row["index"] = next_num
+        used.add(next_num)
+    return known + unknown
+
+
+def _hongguo_recall_episodes(series_id, episodes, *, total=0):
+    """Add episodes the site listed on an earlier visit but left out this time.
+
+    Each visit lists a different number of episodes (5, 8, 10…). IDs are kept per
+    series so a re-check never shrinks the list. An episode the site lists now
+    wins over a remembered ID with the same number.
+    """
+    series_id = str(series_id or "").strip()
+    rows = [dict(ep) for ep in (episodes or [])]
+    if not series_id or _urllib_is_mocked():
+        return rows
+    remembered = {
+        **(_hongguo_load_order_file().get(series_id) or {}),
+        **(_HONGGUO_EPISODE_ORDER.get(series_id) or {}),
+    }
+    vids = {str(row.get("vid")) for row in rows}
+    used = {int(row.get("index") or 0) for row in rows}
+    for vid, num in sorted(remembered.items(), key=lambda pair: pair[1]):
+        if vid in vids or num in used or (total and num > total):
+            continue
+        vids.add(vid)
+        used.add(num)
+        rows.append({"vid": vid, "index": num, "title": ""})
+    return sorted(rows, key=lambda row: int(row.get("index") or 0))
+
+
+def hongguo_episode_number(series_id, vid, ssr_vids=(), page_html=""):
+    """1-based episode number for ``vid``, or 0 when unknown."""
+    vid = str(vid or "").strip()
+    if not vid:
+        return 0
+    if page_html:
+        from_page = hongguo_episode_numbers_from_html(page_html).get(vid)
+        if from_page:
+            return from_page
+    series_id = str(series_id or "").strip()
+    order = _HONGGUO_EPISODE_ORDER.get(series_id) if series_id else None
+    if series_id and (not order or vid not in order) and not _urllib_is_mocked():
+        saved = _hongguo_load_order_file().get(series_id)
+        if saved:
+            order = {**saved, **(order or {})}
+            _HONGGUO_EPISODE_ORDER[series_id] = order
+    if order and vid in order:
+        return int(order[vid])
+    ssr = [str(v) for v in (ssr_vids or ()) if v]
+    if vid in ssr:
+        return ssr.index(vid) + 1
+    return 0
 
 
 def hongguo_log_episode_gap(series_detail, listed_count, log=None, *, has_cookies=False):
@@ -1181,6 +1385,26 @@ def _hongguo_enrich_episodes_from_player_pages(
         except Exception:
             pass
     merged = _hongguo_merge_discovered_vids(enriched, *html_chunks)
+    # The site rotates how many free episodes a player page lists (5, 8, 10…), so a
+    # few re-reads of episode 1 often reveal more IDs.
+    first_vid = str((episodes[0] or {}).get("vid") or "").strip() if episodes else ""
+    if first_vid and opener is None and not _urllib_is_mocked():
+        known = {str(ep.get("vid")) for ep in merged}
+        for _ in range(_HONGGUO_EXTRA_PAGE_READS):
+            try:
+                html, _ = fetch_text(
+                    f"https://hongguoduanju.com/player/{series_id}/{first_vid}",
+                    headers=extra,
+                    timeout=timeout,
+                )
+            except Exception:
+                continue
+            found = set(_HONGGUO_VID_RE.findall(html or ""))
+            if not found - known:
+                continue
+            html_chunks.append(html)
+            merged = _hongguo_merge_discovered_vids(merged, html)
+            known = {str(ep.get("vid")) for ep in merged}
     return merged, html_chunks
 
 
@@ -1227,8 +1451,15 @@ def _hongguo_episode_catalog(
     )
     if extra_html:
         episodes = _hongguo_merge_discovered_vids(episodes, detail_html, *extra_html)
+    episodes = _hongguo_apply_episode_numbers(
+        episodes, hongguo_episode_numbers_from_html(detail_html, *extra_html),
+    )
 
     listed, total, _accessible = _hongguo_episode_counts(series_detail)
+    if opener is None:
+        episodes = _hongguo_recall_episodes(
+            series_id or series_detail.get("series_id"), episodes, total=total,
+        )
     if total and len(episodes) < total:
         try:
             from app.core.hongguo_api import fetch_episode_list, merge_app_episodes
@@ -1415,7 +1646,9 @@ def _hongguo_media_info(
         episode_id = str(seo.get("itemId") or (vids[0] if vids else "")).strip()
     if not episode_id:
         return None
-    ep_num = (vids.index(episode_id) + 1) if episode_id in vids else 1
+    ep_num = hongguo_episode_number(
+        series_id or series_detail.get("series_id"), episode_id, vids, page_html,
+    ) or 1
     stream_url, stream_err = _fetch_hongguo_fallback_stream(
         episode_id,
         referer=final_url or url,
@@ -2069,6 +2302,12 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
             suno = _suno_media_info(url)
             if suno:
                 return suno
+        if platform == "hongguo":
+            # The player page of an episode the site is not listing right now can be
+            # a 404 while its stream still answers.
+            return _hongguo_media_info(
+                url, opener=opener, timeout=timeout, cookie_header=cookie_header,
+            )
         return None
 
     if platform == "suno":
@@ -2127,9 +2366,13 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
     images = []
     json_titles = []
 
+    page_keys = {_same_page_key(url), _same_page_key(final_url)}
     for key in ("og:video:secure_url", "og:video", "og:video:url", "twitter:player:stream", "og:audio"):
         if meta.get(key):
-            streams.append(urljoin(final_url, _unescape_url(meta[key])))
+            candidate = urljoin(final_url, _unescape_url(meta[key]))
+            if _same_page_key(candidate) in page_keys:
+                continue  # some sites point og:video back at the page itself
+            streams.append(candidate)
 
     for key in ("og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"):
         if meta.get(key):
@@ -2166,6 +2409,9 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
     if not raw_title and json_titles:
         raw_title = json_titles[0]
 
+    streams = [u for u in streams if _same_page_key(u) not in page_keys]
+    streams = _streams_for_episode(streams, final_url or url)
+
     media = []
     seen = set()
     # Prefer .mp4/.m3u8/.mp3 streams first, then images
@@ -2198,11 +2444,122 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
     }
 
 
+_LOCALE_CODES = frozenset(
+    "ar bn de en es fa fil fr he hi id it ja jp kh km ko kr ms my nl pl pt ru sv th tl tr tw uk ur vi zh".split()
+)
+
+
+def _same_page_key(url):
+    parts = urlparse(url or "")
+    return (parts.netloc.lower().removeprefix("www."), parts.path.rstrip("/"))
+
+
+_STREAM_EP_DIR_RE = re.compile(r"/(\d{1,4})/[^/]+\.(?:m3u8|mp4|mpd)$", re.IGNORECASE)
+
+
+def _streams_for_episode(streams, page_url):
+    """Keep the streams of this page's episode when the page embeds several episodes.
+
+    StarDustTV episode pages carry ``/prod/{series}/{1..7}/….m3u8`` for the first
+    seven episodes, whichever episode is open. Without this every episode would
+    download episode 1; a paid episode whose stream is absent gets none.
+    """
+    ep_num = _episode_number_from_url(page_url)
+    if ep_num is None or len(streams) < 2:
+        return streams
+    numbered = {}
+    for stream in streams:
+        match = _STREAM_EP_DIR_RE.search(urlparse(stream).path)
+        if match:
+            numbered[stream] = int(match.group(1))
+    if len(set(numbered.values())) < 2:
+        return streams
+    return [u for u in streams if numbered.get(u, ep_num) == ep_num]
+
+
+def _kind_of_saved(path):
+    ext = os.path.splitext(path or "")[1].lower()
+    if ext in (".mp4", ".mkv", ".webm", ".mov", ".ts", ".flv", ".m4v"):
+        return "video"
+    if ext in (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav"):
+        return "music"
+    return "image"
+
+
+def _url_locale(url):
+    """Language code in the first path segment (``/zh/episode/…`` → ``zh``), or ``""``."""
+    segs = [s for s in urlparse(url or "").path.split("/") if s]
+    if len(segs) >= 2:
+        head = segs[0].lower().replace("_", "-")
+        if head.split("-", 1)[0] in _LOCALE_CODES and len(head) <= 7:
+            # No prefix is the site default, which is English on these sites.
+            return "" if head.startswith("en") else head
+    return ""
+
+
+_SERIES_PATH_HEADS = ("movie", "movies", "full-episodes", "drama", "dramas", "series", "show", "shows")
+_ID_TOKEN_RE = re.compile(r"[0-9a-z]{5,}", re.IGNORECASE)
+
+
+def _same_host_url(href, base_url, host):
+    """Absolute https URL for an on-site ``href`` without its fragment, or ``""``."""
+    full = urljoin(base_url, _unescape_url(href)).split("#", 1)[0]
+    parts = urlparse(full)
+    if parts.scheme not in ("http", "https"):
+        return ""
+    if parts.netloc.lower().removeprefix("www.") != host:
+        return ""
+    return parts._replace(scheme="https").geturl()
+
+
+def _episode_links(page_html, base_url, host):
+    links = set()
+    for href, _inner in _HREF_RE.findall(page_html or ""):
+        full = _same_host_url(href, base_url, host)
+        if full and _EPISODE_HREF_RE.search(full):
+            links.add(full)
+    return links
+
+
+def _series_page_link(page_html, episode_url, host):
+    """The series page an episode page links to, matched by a shared ID in the URL.
+
+    ReelShort ``/episodes/episode-1-{slug}-{book}-{chap}`` → ``/movie/{slug}-{book}``;
+    StarDustTV ``/episodes/01-{slug}-{id}`` → ``/full-episodes/{slug}-{id}``.
+    """
+    if not _EPISODE_HREF_RE.search(episode_url or ""):
+        return ""
+    ep_segs = [s for s in urlparse(episode_url).path.split("/") if s]
+    if not ep_segs:
+        return ""
+    ep_tokens = {t.lower() for t in _ID_TOKEN_RE.findall(ep_segs[-1]) if any(c.isdigit() for c in t)}
+    if not ep_tokens:
+        return ""
+    for href, _inner in _HREF_RE.findall(page_html or ""):
+        full = _same_host_url(href, episode_url, host)
+        if not full:
+            continue
+        segs = [s for s in urlparse(full).path.split("/") if s]
+        if _url_locale(full) and segs:
+            segs = segs[1:]
+        if len(segs) < 2 or segs[0].lower() not in _SERIES_PATH_HEADS:
+            continue
+        tokens = {t.lower() for t in _ID_TOKEN_RE.findall(segs[-1])}
+        if tokens & ep_tokens:
+            return full
+    return ""
+
+
 def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None):
     """Extract episode / playlist URLs from a drama series or Suno playlist page."""
     platform = detect_platform(url)
     if platform == "instagram":
         return _instagram_feed_entries(url, opener=opener, timeout=timeout)
+    if platform == "dramabox":
+        # Share links (sharet.dramabox.com/play?bid=…) carry no episode list; the series page does.
+        db_book, db_chap = dramabox_play_ids(url)
+        if db_book and not db_chap and "dramaboxdb.com" not in urlparse(url).netloc.lower():
+            url = f"https://www.dramaboxdb.com/movie/{db_book}"
     try:
         extra_headers = {"Cookie": cookie_header} if cookie_header else None
         page_html, final_url = fetch_text(
@@ -2253,6 +2610,11 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
             series_name = str(series_detail.get("series_name") or "").strip() or series_title or series_id
             series_url = f"https://hongguoduanju.com/detail?series_id={series_id}"
             access_note = _hongguo_access_note(series_detail)
+            _listed, series_total, _accessible = _hongguo_episode_counts(series_detail)
+            hongguo_remember_episode_order(
+                series_id,
+                {ep["vid"]: ep["index"] for ep in catalog if ep.get("vid") and ep.get("index")},
+            )
             hongguo_log_episode_gap(
                 series_detail,
                 len(catalog),
@@ -2275,6 +2637,7 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
                     "webpage_url_domain": "hongguoduanju.com",
                     "series": series_name,
                     "series_url": series_url,
+                    "series_total": series_total,
                 }
                 for ep in catalog
             ]
@@ -2290,9 +2653,22 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
                 if slug
                 else f"https://www.dramaboxdb.com/movie/{book_id}"
             )
+            locked = [
+                ch for ch in chapters
+                if isinstance(ch, dict) and ch.get("id") and _dramabox_chapter_locked(ch)
+            ]
+            if locked and log:
+                log(
+                    f"DramaBox «{book_name}»: {len(chapters) - len(locked)} of {len(chapters)} "
+                    f"episodes are free on dramaboxdb.com. The other {len(locked)} are paid "
+                    "episodes in the DramaBox app; the website only offers a 15-second preview "
+                    "of them, so CamDot skips them."
+                )
             entries = []
             for index, ch in enumerate(chapters, start=1):
                 if not isinstance(ch, dict) or not ch.get("id"):
+                    continue
+                if _dramabox_chapter_locked(ch):
                     continue
                 chap_id = str(ch["id"]).strip()
                 raw_dur = ch.get("duration")
@@ -2434,15 +2810,40 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
             if entries:
                 return entries
 
+    series_page = _series_page_link(page_html, final_url, host)
+    if series_page:
+        try:
+            s_html, s_final = fetch_text(
+                series_page,
+                headers={"Cookie": cookie_header} if cookie_header else None,
+                timeout=timeout,
+                opener=opener,
+            )
+        except Exception:
+            s_html = ""
+        if len(_episode_links(s_html, series_page, host)) > len(_episode_links(page_html, final_url, host)):
+            page_html = s_html
+            series_title = _parse_meta_tags(s_html).get("og:title") or series_title
+    series_tokens = _id_tokens(series_page or final_url)
+
     entries = []
     seen_urls = set()
-    for href, inner in _HREF_RE.findall(page_html or ""):
-        full = urljoin(final_url, _unescape_url(href))
-        parts = urlparse(full)
-        link_host = parts.netloc.lower().removeprefix("www.")
-        if link_host != host or full == final_url or full in seen_urls:
+    source_lang = _url_locale(final_url)
+    hrefs = list(_HREF_RE.findall(page_html or ""))
+    if _EPISODE_HREF_RE.search(final_url) and _same_host_url(final_url, final_url, host) not in {
+        _same_host_url(h, final_url, host) for h, _i in hrefs
+    }:
+        # The pasted episode is part of the series even when its own page doesn't link to it.
+        hrefs.insert(0, (final_url, ""))
+    for href, inner in hrefs:
+        full = _same_host_url(href, final_url, host)
+        if not full or full in seen_urls:
             continue
         if not _EPISODE_HREF_RE.search(full):
+            continue
+        parts = urlparse(full)
+        if _url_locale(full) != source_lang:
+            # Same drama dubbed in another language, or other-language recommendations.
             continue
         seen_urls.add(full)
         label = _html.unescape(_TAG_STRIP_RE.sub(" ", inner)).strip()
@@ -2463,7 +2864,57 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
             "series": series_title,
             "series_url": final_url,
         })
-    return entries
+    return _tidy_episode_entries(_same_series_entries(entries, series_tokens))
+
+
+_EP_NUM_QUERY_RE = re.compile(r"(?:^|&)(?:ep|episode|chapter)=0*(\d+)", re.IGNORECASE)
+_EP_NUM_WORD_RE = re.compile(r"(?:^|[-_ ])(?:episode|ep)[-_ ]?0*(\d+)(?=$|[-_ :.])", re.IGNORECASE)
+_EP_NUM_LEAD_RE = re.compile(r"^0*(\d{1,4})[-_]")
+
+
+def _episode_number_from_url(url):
+    parts = urlparse(url or "")
+    match = _EP_NUM_QUERY_RE.search(parts.query)
+    if match:
+        return int(match.group(1))
+    segs = [s for s in parts.path.split("/") if s]
+    if not segs:
+        return None
+    last = unquote(segs[-1])
+    match = _EP_NUM_WORD_RE.search(last) or _EP_NUM_LEAD_RE.match(last)
+    return int(match.group(1)) if match else None
+
+
+def _id_tokens(url):
+    """ID-like tokens (letters+digits, 5+ chars) in the last path segment of ``url``."""
+    segs = [s for s in urlparse(url or "").path.split("/") if s]
+    if not segs:
+        return set()
+    return {t.lower() for t in _ID_TOKEN_RE.findall(unquote(segs[-1])) if any(c.isdigit() for c in t)}
+
+
+def _same_series_entries(entries, series_tokens):
+    """Drop recommended shows: keep links that carry the series ID somewhere in their path."""
+    if not series_tokens:
+        return entries
+    matching = [
+        e for e in entries
+        if series_tokens & {t.lower() for t in _ID_TOKEN_RE.findall(unquote(urlparse(e["url"]).path))}
+    ]
+    return matching if len(matching) >= 2 else entries
+
+
+def _tidy_episode_entries(entries):
+    """Drop the series page listed among its own episodes; order episodes by number."""
+    paths = [urlparse(e["url"]).path.rstrip("/") for e in entries]
+    kept = [
+        e for e, path in zip(entries, paths)
+        if not any(other != path and other.startswith(path + "/") for other in paths)
+    ]
+    numbers = [_episode_number_from_url(e["url"]) for e in kept]
+    if kept and all(n is not None for n in numbers) and len(set(numbers)) == len(numbers):
+        kept = [e for _n, e in sorted(zip(numbers, kept), key=lambda pair: pair[0])]
+    return kept
 
 
 def _download_hls_with_ffmpeg(
@@ -2557,23 +3008,51 @@ def download_with_fallback(
     workers=4,
     caption="",
     cookie_header="",
+    on_locked=None,
 ):
     """Download media for `url` using fallback libraries (curl_cffi / requests / urllib / ffmpeg)."""
     check_stop(should_stop)
     info = extract_web_media(url, opener=opener, cookie_header=cookie_header)
     if info and info.get("hongguo_error") == "locked":
+        if on_locked:
+            on_locked()
         if log:
             log(
                 f"[{item_id or 'media'}] Hongguo episode is locked. "
                 "Add hongguoduanju.com cookies in Settings → Cookies, or download free episodes only."
             )
         return False
+    if info and info.get("dramabox_error") == "locked":
+        if log:
+            log(
+                f"[{item_id or 'media'}] DramaBox episode is paid. The website only has a "
+                "15-second preview; watch it in the DramaBox app."
+            )
+        return False
     if not info or not info.get("media"):
+        if log:
+            log(
+                f"[{item_id or 'media'}] No video found on this page. The site may load it "
+                "only in its app or player, or the episode may be paid."
+            )
         return False
 
     kinds = set(media_kinds or ("video", "music", "image"))
     media = info["media"]
     has_video_or_music = any(kind in ("video", "music") for kind, _u in media)
+    if (
+        not has_video_or_music
+        and "video" in kinds
+        and detect_platform(url) in MOVIE_DRAMA_PLATFORMS
+    ):
+        # A drama page with only a poster is not a download: the episode stream is
+        # hidden (paid, login, or loaded by the site's player script).
+        if log:
+            log(
+                f"[{item_id or info.get('id') or 'media'}] No video stream on this page "
+                "(only a poster image). The episode may be paid or need the site's app/login."
+            )
+        return False
 
     selected = []
     seen_kinds = set()
@@ -2717,6 +3196,15 @@ def download_with_fallback(
         return False
 
     platform = detect_platform(url)
+    if (
+        platform in MOVIE_DRAMA_PLATFORMS
+        and any(kind == "video" for kind, _u in selected)
+        and not any(_kind_of_saved(path) == "video" for path in saved)
+    ):
+        # Only the poster arrived; the episode itself did not.
+        if log:
+            log(f"[{rid}] The episode video could not be downloaded (only the poster was saved).")
+        return False
     if log:
         log(f"[{rid}] saved {len(saved)} {platform} media file(s) via fallback library")
     if archive_path and rid:

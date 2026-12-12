@@ -406,7 +406,7 @@ class Reel:
         "title", "description", "uploader", "duration", "quality", "filepath", "save_dir", "checked",
         "platform", "extractor_key", "webpage_url_domain",
         "comment", "added_at", "variant", "image_quality", "media_kinds", "expanded",
-        "series", "series_url", "package_kind",
+        "series", "series_url", "package_kind", "series_total",
     )
 
     def __init__(self, url, **meta):
@@ -455,6 +455,11 @@ class Reel:
         self.series = meta.get("series") or ""
         self.series_url = meta.get("series_url") or ""
         self.package_kind = meta.get("package_kind") or ""
+        try:
+            # Episodes the site says the series has; may exceed what it serves on the web.
+            self.series_total = int(meta.get("series_total") or 0)
+        except (TypeError, ValueError):
+            self.series_total = 0
 
     def as_entry(self):
         return {
@@ -482,6 +487,7 @@ class Reel:
             "series": self.series,
             "series_url": self.series_url,
             "package_kind": self.package_kind,
+            "series_total": self.series_total,
         }
 
 
@@ -548,6 +554,9 @@ class ReelModel(QAbstractTableModel):
                 if is_series_package(reel):
                     children = self._series_episode_rows(reel.series_url or reel.url)
                     if children and f"({len(children)}" not in base:
+                        total = max([reel.series_total, *(c.series_total for c in children)])
+                        if total > len(children):
+                            return f"{base} ({len(children)} of {total} EP on web)"
                         return f"{base} ({len(children)} EP)"
                 return base
             if column == COL_VARIANT:
@@ -746,6 +755,7 @@ class ReelModel(QAbstractTableModel):
                 for field in (
                     "title", "description", "uploader", "comment",
                     "image_quality", "series", "series_url", "save_dir", "quality",
+                    "series_total",
                 ):
                     value = data.get(field)
                     current = getattr(reel, field)

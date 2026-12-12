@@ -37,6 +37,7 @@ _MAIN_URL_RE = re.compile(r'"main_url"\s*:\s*"([^"]+)"')
 _device_id: str | None = None
 _install_id: str | None = None
 last_list_note: str = ""
+last_api_error: str = ""
 
 
 def _new_device_id() -> str:
@@ -152,6 +153,7 @@ def _parse_api_json(raw: bytes | str):
 def _post_signed(
     path: str, body: dict, *, timeout=30, cookie_header="",
 ) -> dict | None:
+    global last_api_error
     body_bytes = json.dumps(body, separators=(",", ":")).encode("utf-8")
     last_err = None
     for host in _API_HOSTS:
@@ -168,7 +170,10 @@ def _post_signed(
             if cookie_header:
                 headers["Cookie"] = cookie_header
             url = host.rstrip("/") + path
+            empty_reply = False
             for attempt in range(3):
+                if empty_reply:
+                    break
                 if attempt:
                     time.sleep(1.5 * attempt)
                 try:
@@ -186,6 +191,12 @@ def _post_signed(
                         parsed = _parse_api_json(resp.content)
                         if parsed is not None:
                             return parsed
+                    if resp.status_code == 200 and not resp.content:
+                        # ByteDance answers an unregistered device with an empty 200.
+                        # Retrying the same device is pointless; move to the next one.
+                        empty_reply = True
+                        last_err = "empty_reply"
+                        continue
                     last_err = f"empty_or_error status={resp.status_code}"
                 except Exception as exc:
                     last_err = str(exc)
@@ -197,9 +208,14 @@ def _post_signed(
                         parsed = _parse_api_json(resp.content)
                         if parsed is not None:
                             return parsed
+                    if resp.status_code == 200 and not resp.content:
+                        empty_reply = True
+                        last_err = "empty_reply"
+                        continue
                     last_err = f"requests empty status={resp.status_code}"
                 except Exception as exc:
                     last_err = str(exc)
+    last_api_error = str(last_err or "")
     return None
 
 
@@ -275,10 +291,17 @@ def fetch_episode_list(
         cookie_header=cookie_header,
     )
     if not root:
-        last_list_note = (
-            "Hongguo app catalogue API returned no data (network 风控). "
-            "Try browser cookies after login, another network, or self-host hongguo-dl."
-        )
+        if last_api_error == "empty_reply":
+            last_list_note = (
+                "Hongguo app catalogue API sent an empty reply: it only answers devices "
+                "registered with Hongguo, so the full episode list is unavailable."
+            )
+        else:
+            last_list_note = (
+                "Hongguo app catalogue API returned no data "
+                f"({last_api_error or 'network 风控'}). "
+                "Try browser cookies after login or another network."
+            )
         return []
     data = root.get("data") if isinstance(root.get("data"), dict) else {}
     vd = data.get("video_data") if isinstance(data.get("video_data"), dict) else {}
