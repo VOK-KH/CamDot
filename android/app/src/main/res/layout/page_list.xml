@@ -4,7 +4,7 @@
     android:id="@+id/listPage"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#111111">
+    android:background="@color/bg">
 
     <androidx.coordinatorlayout.widget.CoordinatorLayout
         android:id="@+id/browseGroup"
@@ -14,7 +14,7 @@
         <com.google.android.material.appbar.AppBarLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#111111"
+            android:background="@color/bg"
             android:stateListAnimator="@null"
             app:elevation="0dp"
             app:liftOnScroll="false">
@@ -49,14 +49,14 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:text="@string/search_movies"
-                    android:textColor="#9A9A9A"
+                    android:textColor="@color/muted"
                     android:textSize="15sp" />
             </LinearLayout>
 
             <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="#111111"
+                android:background="@color/bg"
                 android:paddingStart="8dp"
                 android:paddingEnd="8dp"
                 android:paddingBottom="6dp"
@@ -87,11 +87,58 @@
                 android:orientation="vertical"
                 android:padding="12dp">
 
+                <TextView
+                    android:id="@+id/continueTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginBottom="4dp"
+                    android:text="@string/continue_watching"
+                    android:textColor="@color/text"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/continueList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/favoriteTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginBottom="4dp"
+                    android:text="@string/favorites"
+                    android:textColor="@color/text"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/favoriteList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="12dp"
+                    android:visibility="gone" />
+
                 <LinearLayout
                     android:id="@+id/seriesList"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnMore"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_margin="4dp"
+                    android:text="@string/load_more"
+                    android:visibility="gone" />
             </LinearLayout>
         </androidx.core.widget.NestedScrollView>
         </com.camdot.tools.PullRefreshLayout>
@@ -101,7 +148,7 @@
         android:id="@+id/detailPanel"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#111111"
+        android:background="@color/bg"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -113,12 +160,12 @@
             <com.google.android.material.appbar.AppBarLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="#111111">
+                android:background="@color/bg">
 
                 <com.google.android.material.appbar.CollapsingToolbarLayout
                     android:layout_width="match_parent"
                     android:layout_height="300dp"
-                    app:contentScrim="#111111"
+                    app:contentScrim="@color/bg"
                     app:layout_scrollFlags="scroll|exitUntilCollapsed">
 
                     <ImageView
@@ -144,6 +191,18 @@
                         android:contentDescription="@string/back"
                         android:src="@drawable/ic_back"
                         app:layout_collapseMode="pin" />
+
+                    <ImageButton
+                        android:id="@+id/btnFavorite"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_gravity="end"
+                        android:layout_margin="8dp"
+                        android:background="@drawable/bg_back_scrim"
+                        android:contentDescription="@string/favorite_add"
+                        android:src="@drawable/ic_star_off"
+                        android:visibility="gone"
+                        app:layout_collapseMode="pin" />
                 </com.google.android.material.appbar.CollapsingToolbarLayout>
             </com.google.android.material.appbar.AppBarLayout>
 
@@ -162,7 +221,7 @@
                         android:id="@+id/detailTitle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:textColor="#FFFFFF"
+                        android:textColor="@color/text"
                         android:textSize="22sp"
                         android:textStyle="bold" />
 
@@ -171,15 +230,26 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
-                        android:textColor="#FFB74D"
+                        android:textColor="@color/accent_light"
                         android:textSize="14sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPlay"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/play_first"
+                        android:visibility="gone"
+                        app:icon="@drawable/ic_play"
+                        app:iconGravity="textStart"
+                        app:iconTint="@color/text" />
 
                     <TextView
                         android:id="@+id/detailIntro"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:textColor="#C8C8C8"
+                        android:textColor="@color/text"
                         android:textSize="14sp" />
 
                     <HorizontalScrollView
@@ -206,13 +276,27 @@
             </androidx.core.widget.NestedScrollView>
         </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnDownloadFooter"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_margin="16dp"
-            android:text="@string/download_all"
-            app:backgroundTint="#FF7A1A"
-            app:cornerRadius="24dp" />
+            android:orientation="horizontal"
+            android:padding="12dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnChoose"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="2"
+                android:text="@string/choose_episodes" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDownloadFooter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="3"
+                android:text="@string/download" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

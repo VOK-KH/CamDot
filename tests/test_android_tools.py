@@ -1,4 +1,6 @@
 """Tests for Android platform-tools helpers (mocked adb)."""
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -6,6 +8,19 @@ from app.core import android_tools as at
 
 
 class AndroidToolsTests(unittest.TestCase):
+    def test_resolve_adb_finds_the_default_sdk_install(self):
+        with tempfile.TemporaryDirectory() as local:
+            folder = os.path.join(local, "Android", "Sdk", "platform-tools")
+            os.makedirs(folder)
+            path = os.path.join(folder, "adb.exe" if os.name == "nt" else "adb")
+            with open(path, "w", encoding="utf-8"):
+                pass
+            os.chmod(path, 0o755)
+            with patch.dict(os.environ, {"LOCALAPPDATA": local}, clear=True), \
+                    patch.object(at, "_configured_adb", ""), \
+                    patch.object(at.shutil, "which", return_value=None):
+                self.assertEqual(at.resolve_adb(), path)
+
     def test_resolve_adb_explicit_path(self):
         with patch("os.path.isfile", return_value=True), patch(
             "os.access", return_value=True,

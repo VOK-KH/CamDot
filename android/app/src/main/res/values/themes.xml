@@ -1,25 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.CamDotTools" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">#FF7A1A</item>
-        <item name="colorOnPrimary">#111111</item>
-        <item name="colorSecondary">#FFB74D</item>
-        <item name="android:colorBackground">#111111</item>
-        <item name="android:windowBackground">#111111</item>
-        <item name="android:statusBarColor">#111111</item>
-        <item name="android:navigationBarColor">#111111</item>
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">@color/accent_wash</item>
+        <item name="colorOnPrimaryContainer">@color/text</item>
+        <item name="colorSecondaryContainer">@color/accent_wash</item>
+        <item name="colorOnSecondaryContainer">@color/text</item>
+        <item name="colorOnSurfaceVariant">@color/muted</item>
+        <item name="colorOutline">@color/line</item>
+        <item name="colorOutlineVariant">@color/line</item>
+        <item name="colorSurfaceContainerHighest">@color/field</item>
+        <item name="colorError">@color/bad</item>
+        <item name="colorSecondary">@color/accent_light</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="colorSurface">#111111</item>
-        <item name="colorSurfaceContainer">#111111</item>
-        <item name="colorSurfaceContainerLow">#111111</item>
-        <item name="colorSurfaceContainerHigh">#161616</item>
-        <item name="colorOnSurface">#FFFFFF</item>
+        <item name="colorSurface">@color/bg</item>
+        <item name="colorSurfaceContainer">@color/bg</item>
+        <item name="colorSurfaceContainerLow">@color/bg</item>
+        <item name="colorSurfaceContainerHigh">@color/panel</item>
+        <item name="colorOnSurface">@color/text</item>
         <item name="appBarLayoutStyle">@style/Widget.CamDot.AppBar</item>
     </style>
 
     <style name="Widget.CamDot.AppBar" parent="Widget.Material3.AppBarLayout">
-        <item name="android:background">#111111</item>
+        <item name="android:background">@color/bg</item>
         <item name="android:stateListAnimator">@null</item>
         <item name="liftOnScroll">false</item>
         <item name="elevation">0dp</item>

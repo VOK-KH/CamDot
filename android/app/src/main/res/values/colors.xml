@@ -1,4 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The desktop app's dark theme (app/core/theme.py). -->
 <resources>
     <color name="ic_launcher_background">#1E1B2E</color>
+    <color name="bg">#0F1419</color>
+    <color name="panel">#151D28</color>
+    <color name="field">#1A2230</color>
+    <color name="line">#2B3A4D</color>
+    <color name="text">#E7ECF3</color>
+    <color name="muted">#8C98A8</color>
+    <color name="accent">#1877F2</color>
+    <color name="accent_light">#6AABFF</color>
+    <color name="accent_wash">#401877F2</color>
+    <color name="good">#3FB950</color>
+    <color name="bad">#F0616D</color>
+    <!-- Icon tiles in Settings: iOS system colours. -->
+    <color name="ios_indigo">#5E5CE6</color>
+    <color name="ios_orange">#FF9F0A</color>
+    <color name="ios_blue">#0A84FF</color>
+    <color name="ios_pink">#FF375F</color>
+    <color name="ios_gray">#8E8E93</color>
+    <color name="ios_green">#30D158</color>
 </resources>

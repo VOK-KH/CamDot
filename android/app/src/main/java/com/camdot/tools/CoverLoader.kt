@@ -11,7 +11,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
-/** Loads Hongguo poster URLs into image views, with a small memory cache. */
+/** Loads covers and thumbnails into image views, with a small memory cache. */
 object CoverLoader {
     private val cache = LruCache<String, Bitmap>(32)
     private val pool = Executors.newFixedThreadPool(3)
@@ -49,7 +49,7 @@ object CoverLoader {
         connection.connectTimeout = 12_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("User-Agent", "Mozilla/5.0")
-        connection.setRequestProperty("Referer", "https://hongguoduanju.com/")
+        if (HOST.containsMatchIn(url)) connection.setRequestProperty("Referer", "https://hongguoduanju.com/")
         try {
             connection.inputStream.use { input ->
                 val bytes = input.readBytes()
