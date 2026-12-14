@@ -198,9 +198,7 @@ class SettingsStateMixin:
         return path
 
     def _open_logs_folder(self):
-        folder = logs_dir()
-        os.makedirs(folder, exist_ok=True)
-        _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        self._open_folder_path(logs_dir())
 
     def _close_log(self):
         self.log_dock.hide()

@@ -176,6 +176,7 @@ class WindowMenusMixin:
             ("collect", "Paste links…", self._add_links),
             ("link", "Add links from the clipboard", self._add_from_clipboard),
             ("globe", "Browse DramaBox…", self._browse_dramabox),
+            ("globe", "Browse Hongguo…", self._browse_hongguo),
             ("folder", "Open download folder", self._open_folder),
         ):
             action = menu.addAction(tr(text))
@@ -756,13 +757,25 @@ class WindowMenusMixin:
         self._action(
             edit_menu, "&Open in browser", self._open_selected, None, "external")
         edit_menu.addSeparator()
-        self._action(
+        remove = self._action(
             edit_menu, "&Remove selected", self._remove_selected,
             QKeySequence.StandardKey.Delete, "clear")
-        self._action(edit_menu, "Remove a&ll", self._remove_all, None, "clear")
+        remove_all = self._action(edit_menu, "Remove a&ll", self._remove_all, None, "clear")
         edit_menu.addSeparator()
-        self._action(edit_menu, "Move &up", lambda _=False: self._move_selected(-1), None, "move-up")
-        self._action(edit_menu, "Move &down", lambda _=False: self._move_selected(1), None, "move-down")
+        up = self._action(
+            edit_menu, "Move &up", lambda _=False: self._move_selected(-1), None, "move-up")
+        down = self._action(
+            edit_menu, "Move &down", lambda _=False: self._move_selected(1), None, "move-down")
+        top = self._action(
+            edit_menu, "Move to &top", lambda _=False: self._move_selected(-1, edge=True),
+            None, "move-top")
+        bottom = self._action(
+            edit_menu, "Move to &bottom", lambda _=False: self._move_selected(1, edge=True),
+            None, "move-bottom")
+        self.row_edit_actions = (remove, remove_all, up, down, top, bottom)
+        edit_menu.addSeparator()
+        self._action(
+            edit_menu, "&Find in list", self._focus_search, QKeySequence.StandardKey.Find)
 
         view_menu = bar.addMenu(tr("&View"))
         self.act_log = self._action(
@@ -795,6 +808,8 @@ class WindowMenusMixin:
             tools_menu, "Show grabber &monitor", self._show_grab_monitor, None, "activity")
         self._action(
             tools_menu, "Browse &DramaBox…", self._browse_dramabox, None, "globe")
+        self._action(
+            tools_menu, "Browse &Hongguo…", self._browse_hongguo, None, "globe")
         self.act_speedtest = self._action(
             tools_menu, "Speed &test", self._start_speedtest, None, "globe")
         tools_menu.addSeparator()
@@ -936,6 +951,12 @@ class WindowMenusMixin:
             elif model.rowCount():
                 self._context_action(
                     menu, "Remove all from list", self._remove_all, "clear")
+        if self.stop_btn.isEnabled():  # A job is running: no reordering or removing.
+            labels = {tr(text) for text in (
+                "Move up", "Move down", "Remove from list", "Remove all from list")}
+            for action in menu.actions():
+                if action.text() in labels:
+                    action.setEnabled(False)
         return menu
 
     def _properties_menu(self):

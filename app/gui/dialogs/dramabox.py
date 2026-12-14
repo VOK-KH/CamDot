@@ -21,20 +21,28 @@ from PySide6.QtWidgets import (
 from app.core import dramabox_catalog as catalog
 from app.core.i18n import tr
 
-BROWSE_MODES = (
-    ("trending", "Trending"), ("latest", "Latest"),
-    ("must-sees", "Must-sees"), ("hidden-gems", "Hidden gems"),
-)
-
 
 class DramaBoxDialog(QDialog):
-    """Titles load on a background thread; only the newest request is shown."""
+    """Titles load on a background thread; only the newest request is shown.
+
+    Another site's window overrides the texts and lists below, and `_browse`.
+    """
+
+    TITLE = "Browse DramaBox"
+    SEARCH_HINT = "Search DramaBox titles…"
+    NOTE = "Only episodes DramaBox offers for free are added."
+    ADD_LABEL = "Add free episodes"
+    BROWSE_MODES = (
+        ("trending", "Trending"), ("latest", "Latest"),
+        ("must-sees", "Must-sees"), ("hidden-gems", "Hidden gems"),
+    )
+    LANGUAGES = catalog.LANGUAGES
 
     loaded = Signal(int, object, str)
 
     def __init__(self, lang=catalog.DEFAULT_LANGUAGE, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(tr("Browse DramaBox"))
+        self.setWindowTitle(tr(self.TITLE))
         self.resize(720, 560)
         self._request = 0
         self._fetch = None
@@ -44,24 +52,26 @@ class DramaBoxDialog(QDialog):
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText(tr("Search DramaBox titles…"))
+        self.search_edit.setPlaceholderText(tr(self.SEARCH_HINT))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.returnPressed.connect(self._search)
         bar.addWidget(self.search_edit, 1)
         self.search_btn = self._button(tr("Search"), self._search)
         bar.addWidget(self.search_btn)
         self.lang_combo = QComboBox()
-        for code, name in catalog.LANGUAGES:
+        for code, name in self.LANGUAGES:
             self.lang_combo.addItem(name, code)
         self.lang_combo.setCurrentIndex(max(0, self.lang_combo.findData(lang)))
         self.lang_combo.currentIndexChanged.connect(lambda _index: self._load())
         bar.addWidget(self.lang_combo)
+        self.lang_combo.setVisible(bool(self.LANGUAGES))
         layout.addLayout(bar)
 
         modes = QHBoxLayout()
         self.mode_btns = {}
-        for mode, label in BROWSE_MODES:
+        for mode, label in self.BROWSE_MODES:
             button = self._button(tr(label), lambda _=False, m=mode: self._browse(m))
+            button.setCheckable(True)
             self.mode_btns[mode] = button
             modes.addWidget(button)
         modes.addStretch(1)
@@ -85,6 +95,7 @@ class DramaBoxDialog(QDialog):
         self.summary = QPlainTextEdit()
         self.summary.setReadOnly(True)
         self.summary.setFixedHeight(90)
+        self.summary.setPlaceholderText(tr("Select a drama to read about it."))
         layout.addWidget(self.summary)
 
         self.status = QLabel()
@@ -96,11 +107,11 @@ class DramaBoxDialog(QDialog):
         self.more_btn.setEnabled(False)
         status_row.addWidget(self.more_btn)
         layout.addLayout(status_row)
-        layout.addWidget(QLabel(tr("Only episodes DramaBox offers for free are added.")))
+        layout.addWidget(QLabel(tr(self.NOTE)))
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         self.add_btn = buttons.addButton(
-            tr("Add free episodes"), QDialogButtonBox.ButtonRole.AcceptRole)
+            tr(self.ADD_LABEL), QDialogButtonBox.ButtonRole.AcceptRole)
         self.add_btn.setAutoDefault(False)
         self.add_btn.setEnabled(False)
         buttons.accepted.connect(self.accept)
@@ -117,7 +128,7 @@ class DramaBoxDialog(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         if self._fetch is None:
-            self._browse("trending")
+            self._browse(self.BROWSE_MODES[0][0])
 
     def language(self):
         return self.lang_combo.currentData()
@@ -133,11 +144,17 @@ class DramaBoxDialog(QDialog):
         if not query:
             return
         self._fetch = lambda lang, page: catalog.search(query, lang, page)
+        self._mark_mode(None)
         self._load()
 
     def _browse(self, mode):
         self._fetch = lambda lang, page: catalog.browse(mode, lang, page)
+        self._mark_mode(mode)
         self._load()
+
+    def _mark_mode(self, current):
+        for mode, button in self.mode_btns.items():
+            button.setChecked(mode == current)
 
     def _load(self, page=1):
         """Show page 1 of the current search or list, or add a later page below it."""
@@ -159,13 +176,13 @@ class DramaBoxDialog(QDialog):
             except catalog.CatalogError as exc:
                 error = str(exc)
             except Exception as exc:
-                error = f"Could not read the DramaBox list: {exc}"
+                error = f"Could not read this list: {exc}"
             try:
                 self.loaded.emit(request, result, error)
             except RuntimeError:
                 pass  # The dialog was closed while this was loading.
 
-        threading.Thread(target=run, daemon=True, name="dramabox-catalog").start()
+        threading.Thread(target=run, daemon=True, name="drama-catalog").start()
 
     def _on_loaded(self, request, result, error):
         if request != self._request:
@@ -201,5 +218,7 @@ class DramaBoxDialog(QDialog):
     def _on_selection(self):
         items = self.list.selectedItems()
         self.add_btn.setEnabled(bool(items))
+        label = tr(self.ADD_LABEL)
+        self.add_btn.setText(f"{label} ({len(items)})" if len(items) > 1 else label)
         self.summary.setPlainText(
             items[-1].data(0, Qt.ItemDataRole.UserRole)["summary"] if items else "")

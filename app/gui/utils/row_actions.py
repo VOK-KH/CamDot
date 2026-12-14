@@ -8,6 +8,7 @@ from collections import deque
 
 from PySide6.QtCore import (
     QEvent,
+    QItemSelection,
     QItemSelectionModel,
     QModelIndex,
     QPoint,
@@ -247,27 +248,33 @@ class RowActionsMixin:
         self._sync_header_check()
         self._update_counter()
 
-    def _move_selected(self, delta):
+    def _move_selected(self, delta, edge=False):
         model, proxy, table = self._pack()
         rows = [
             self._map_index_to_source(table, index).row()
             for index in table.selectionModel().selectedRows()
         ]
-        moved = model.move_rows(rows, delta)
+        moved = (model.move_rows_to_edge(rows, delta < 0) if edge
+                 else model.move_rows(rows, delta))
         if not moved:
             return
-        table.clearSelection()
-        flags = (
-            QItemSelectionModel.SelectionFlag.Select
-            | QItemSelectionModel.SelectionFlag.Rows
-        )
+        selection = QItemSelection()
         for row in moved:
             mapped = self._map_source_to_view(table, model.index(row, 0))
             if mapped.isValid():
-                table.selectionModel().select(mapped, flags)
+                selection.select(mapped, mapped)
+        table.selectionModel().select(
+            selection,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
         current = self._map_source_to_view(table, model.index(moved[0], 0))
         if current.isValid():
-            table.setCurrentIndex(current)
+            # setCurrentIndex on the view would replace the selection with this one row.
+            table.selectionModel().setCurrentIndex(
+                current, QItemSelectionModel.SelectionFlag.NoUpdate)
+            if edge:
+                table.scrollTo(current)
         if model is self.model:
             self._schedule_store()
 
@@ -312,6 +319,16 @@ class RowActionsMixin:
             self._settings.value("dramabox_language", "en", str), self)
         accepted = self._run_modal_dialog(dialog.exec)
         self._settings.setValue("dramabox_language", dialog.language())
+        self._grab_picked(dialog, accepted)
+
+    def _browse_hongguo(self):
+        """Pick dramas from Hongguo's public lists; each is then read like a pasted link."""
+        from app.gui.dialogs.hongguo import HongguoDialog
+
+        dialog = HongguoDialog(self)
+        self._grab_picked(dialog, self._run_modal_dialog(dialog.exec))
+
+    def _grab_picked(self, dialog, accepted):
         urls = dialog.selected_urls() if accepted else []
         dialog.deleteLater()
         if urls:
@@ -410,7 +427,7 @@ class RowActionsMixin:
         if not reels:
             return
         start = reels[0].save_dir or self._output_root()
-        path = QFileDialog.getExistingDirectory(self, "Set download directory", start)
+        path = self._choose_folder(tr("Set download directory…"), start)
         if path:
             self._apply_save_dir(os.path.normpath(path), reels)
 
@@ -436,7 +453,8 @@ class RowActionsMixin:
         folder = self._folder_for_reel(reel)
         files = store.list_output_files(folder, reel.rid, reel.filepath)
         if files:
-            _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(files[0]))
+            path = os.path.abspath(files[0])
+            self._open_folder_path(os.path.dirname(path), select=path)
             return
         self._open_folder_path(folder)
 
@@ -447,13 +465,37 @@ class RowActionsMixin:
         if files:
             parent = os.path.dirname(os.path.abspath(files[0]))
             if os.path.isdir(parent):
-                _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(parent))
+                self._open_folder_path(parent)
                 return
         self._open_folder_path(folder)
 
-    def _open_folder_path(self, folder):
-        os.makedirs(folder, exist_ok=True)
-        _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+    def _file_places(self):
+        return (
+            (tr("Downloads folder"), self._output_root()),
+            (tr("Logs"), logs_dir()),
+        )
+
+    def _open_folder_path(self, folder, select=""):
+        """Browse a folder in CamDot's own window instead of the system's file manager."""
+        from app.gui.dialogs.files import FilesDialog
+
+        if self._modal_open():
+            return  # The tray can ask for this while another dialog is up.
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            pass  # The browser explains why the folder cannot be shown.
+        if getattr(self, "tray", None) and (self.isHidden() or self.isMinimized()):
+            self.tray.show_window()
+        dialog = FilesDialog(folder, self, select=select, places=self._file_places())
+        self._run_modal_dialog(dialog.exec)
+        dialog.deleteLater()
+
+    def _choose_folder(self, title, start, **options):
+        from app.gui.dialogs.files import choose_folder
+
+        return self._run_modal_dialog(
+            lambda: choose_folder(self, start, title, self._file_places(), **options))
 
     def _files_for_reels(self, reels):
         model, _proxy, _table = self._pack()
@@ -572,9 +614,7 @@ class RowActionsMixin:
         self._append_log(f"Removed {count} item(s) from the list.")
 
     def _open_state_folder(self):
-        path = state_dir()
-        os.makedirs(path, exist_ok=True)
-        _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        self._open_folder_path(state_dir())
 
     def _export_list(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -619,5 +659,4 @@ class RowActionsMixin:
 
     def _open_folder(self):
         path = os.path.abspath(os.path.join(self._output_root(), self._channel()))
-        os.makedirs(path, exist_ok=True)
-        _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        self._open_folder_path(path)

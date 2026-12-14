@@ -190,14 +190,17 @@ class ReelTreeProxy(QAbstractProxyModel):
         source = self.sourceModel()
         if node is None or source is None:
             return QModelIndex()
-        return source.index(node.flat_row, proxy_index.column())
+        # flat_row counts every reel; the filter model below has only the ones it lets through.
+        return source.mapFromSource(
+            self._reel_model().index(node.flat_row, proxy_index.column()))
 
     def mapFromSource(self, source_index):
         if not source_index.isValid():
             return QModelIndex()
         node = None
+        flat_row = self.sourceModel().mapToSource(source_index).row()
         for candidate in self._nodes.values():
-            if candidate.flat_row == source_index.row():
+            if candidate.flat_row == flat_row:
                 node = candidate
                 break
         if node is None:

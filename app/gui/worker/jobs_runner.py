@@ -187,15 +187,40 @@ class JobRunnerMixin:
             else:
                 self.counter.setText(tr("{n} ready").format(n=total))
                 self.counter.setToolTip("Items waiting to be added to Download")
+            self._sync_retry_button()
             return
         counts = self.model.counts()
         total = self.model.rowCount()
         failed = counts.get("failed", 0) + counts.get("cancelled", 0)
-        self.counter.setText(f"{total} ● {failed}")
+        text = tr("{done}/{total} done").format(done=counts.get("done", 0), total=total)
+        if failed:
+            text += " · " + tr("{n} failed").format(n=failed)
+        self.counter.setText(text)
+        self._sync_retry_button()
         self.counter.setToolTip(
             ", ".join(f"{tr(STATUS_LABELS[s])}: {counts.get(s, 0)}" for s in STATUSES)
         )
         self._refresh_download_label()
+
+    def _sync_retry_button(self):
+        """Offer a retry only on the Download tab, with failures and no job running."""
+        failed = self.model.counts().get("failed", 0)
+        show = (failed > 0 and not self.stop_btn.isEnabled()
+                and self.tabs.currentIndex() == TAB_DOWNLOAD)
+        self.retry_btn.setText(tr("Retry {n} failed").format(n=failed))
+        self.retry_btn.setEnabled(show)
+        self.retry_btn.setVisible(show)
+
+    def _retry_and_start(self):
+        """Queue the failed rows again and download just those."""
+        urls = [reel.url for reel in self._model_rows() if reel.status == "failed"]
+        if self.model.requeue_failed():
+            self._update_counter()
+            self._start_download(only=urls)
+
+    def _set_job_button(self, button, enabled):
+        button.setEnabled(enabled)
+        button.setVisible(enabled)
 
     def _refresh_download_label(self):
         done = self.model.counts().get("done", 0)
@@ -534,7 +559,7 @@ class JobRunnerMixin:
         self._schedule_store()
         return kept
 
-    def _start_download(self, ignore_checks=False):
+    def _start_download(self, ignore_checks=False, only=None):
         self.tabs.setCurrentIndex(TAB_DOWNLOAD)
         channel = self._channel()
         if not self.model.rowCount() and not self._load_saved_list(channel):
@@ -543,7 +568,7 @@ class JobRunnerMixin:
                 "Extract items on the Grabber tab, then Add to downloads.",
             )
             return
-        selected = None if ignore_checks else (self.model.checked_urls() or None)
+        selected = only or (None if ignore_checks else (self.model.checked_urls() or None))
         urls = self.model.pending_urls(selected)
         if not urls:
             _win_mod().alert(
@@ -696,24 +721,29 @@ class JobRunnerMixin:
         idle = not busy
         for widget in (
             self.collect_btn, self.download_btn, self.add_btn, self.add_new_btn,
-            self.source_combo, self.start_btn, self.up_btn, self.down_btn,
-            self.add_links_btn, self.add_list_btn, self.remove_btn,
+            self.source_combo, self.start_btn,
+            self.add_links_btn, self.add_list_btn, self.remove_btn, self.dramabox_btn,
             self.save_path_edit, self.save_path_btn,
         ):
             widget.setEnabled(idle)
         for action in (self.act_collect, self.act_download, self.act_add):
             action.setEnabled(idle)
         self.act_cancel.setEnabled(busy)
-        self.cancel_btn.setEnabled(busy)
+        self._set_job_button(self.cancel_btn, busy)
         self.stop_btn.setEnabled(busy)
+        self._sync_retry_button()
+        for table in (self.table, self.grab_table):
+            for button, _source in table.empty_hint.buttons:
+                button.setEnabled(idle)
+        self._sync_action_states()
         if getattr(self, "tray", None):
             self.tray.set_busy(busy)
         if not busy:
-            self.continue_btn.setEnabled(False)
+            self._set_job_button(self.continue_btn, False)
 
     @Slot()
     def _on_waiting_login(self):
-        self.continue_btn.setEnabled(True)
+        self._set_job_button(self.continue_btn, True)
         self.status.setText("Log in in Chrome, then click Continue login.")
         self._show_grab_panel("Waiting for login")
         self._sync_extract_loader(waiting_login=True)
@@ -722,7 +752,7 @@ class JobRunnerMixin:
     def _continue_login(self):
         if self._worker:
             self._worker.continue_login()
-        self.continue_btn.setEnabled(False)
+        self._set_job_button(self.continue_btn, False)
         self.status.setText("Extracting reels…")
         self._show_grab_panel("Extracting…")
         self._sync_extract_loader()
@@ -732,7 +762,7 @@ class JobRunnerMixin:
         if self._worker:
             self._worker.request_stop()
             self.status.setText("Cancelling…")
-        self.continue_btn.setEnabled(False)
+        self._set_job_button(self.continue_btn, False)
 
     @Slot(str)
     def _on_finished(self, message):

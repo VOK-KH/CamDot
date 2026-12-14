@@ -82,6 +82,7 @@ from app.gui.constants import (
     GRAB_SYNC_MS,
     HIDDEN_BY_DEFAULT,
     PINNED_COLUMNS,
+    SEARCH_FIELDS,
     STATS_INTERVAL_MS,
     TAB_DOWNLOAD,
     TAB_GRABBER,
@@ -173,6 +174,8 @@ class ThemeLocaleMixin:
         button = QToolButton()
         button.setProperty("iconName", name)
         button.setToolTip(tr(tooltip))
+        button.setProperty("tipSource", tooltip)
+        button.setProperty("tipShown", button.toolTip())
         button.clicked.connect(slot)
         return button
 
@@ -219,6 +222,11 @@ class ThemeLocaleMixin:
             return
         self.tabs.setTabText(TAB_DOWNLOAD, tr("Download"))
         self.tabs.setTabText(TAB_GRABBER, tr("Grabber"))
+        self.search_edit.setPlaceholderText(tr("Search…"))
+        self.search_edit.setToolTip(tr("Search the list… (Ctrl+F)"))
+        for index, (_key, label) in enumerate(SEARCH_FIELDS):
+            self.search_field.setItemText(index, tr(label))
+        self.views.refresh_text()
         for table, key in (
             (getattr(self, "table", None), "No downloads"),
             (getattr(self, "grab_table", None), "No links"),
@@ -226,6 +234,11 @@ class ThemeLocaleMixin:
             hint = getattr(table, "empty_hint", None) if table is not None else None
             if hint is not None:
                 hint.set_message(tr(key))
+        for button in self.findChildren(QToolButton):
+            source = button.property("tipSource")
+            if source and button.toolTip() == button.property("tipShown"):
+                button.setToolTip(tr(source))
+                button.setProperty("tipShown", button.toolTip())
         if hasattr(self, "add_new_btn"):
             self.add_new_btn.setText(tr("Add New Links"))
             self.add_btn.setText(tr("Add to downloads"))
@@ -300,6 +313,8 @@ class ThemeLocaleMixin:
                 action.setIcon(icons.icon(name, self._icon_color()))
         if hasattr(self, "views"):
             self.views.apply_icons(self._icon_color())
+            self.tabs.setTabIcon(TAB_DOWNLOAD, icons.icon("download", self._icon_color()))
+            self.tabs.setTabIcon(TAB_GRABBER, icons.icon("link", self._icon_color()))
         self._sync_menu_state()
         self._sync_window_controls()
 

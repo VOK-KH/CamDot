@@ -98,6 +98,7 @@ from app.gui.helpers import derive_channel, remember_recent
 from app.gui.notifications import notify, use_grabber_notifications
 from app.gui.instance import InstanceGuard
 from app.gui.jobs import JobWorker
+from app.gui.style import CamDotStyle
 from app.gui.widgets.empty import EmptyTableHint
 from app.gui.widgets.header import CheckHeaderView
 from app.gui.widgets.log_panel import LogPanel
@@ -283,7 +284,7 @@ class MainWindow(
         self.splitter.setCollapsible(1, True)
         self.splitter.setStretchFactor(0, 8)
         self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([560, 72])
+        self.splitter.setSizes([560, 68])
         self.splitter.splitterMoved.connect(self._clamp_overview_size)
         outer.addWidget(self._build_toolbar())
         outer.addWidget(self.splitter, 1)
@@ -417,7 +418,7 @@ def run_gui(argv=None):
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     setup_app_font(app)
-    app.setStyle("Fusion")
+    app.setStyle(CamDotStyle())
     app.setStyleSheet(theme.stylesheet(theme.DEFAULT_DARK))
     guard = InstanceGuard(app)
     if not guard.acquire():

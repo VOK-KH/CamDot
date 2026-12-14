@@ -621,6 +621,23 @@ def _extract(ydl_cls, url, opts, should_stop):
         return ydl.extract_info(url, download=False)
 
 
+class _ErrorLog:
+    """Keeps yt-dlp's last error: with ``ignoreerrors`` it returns nothing and says why here."""
+
+    def __init__(self):
+        self.last = ""
+
+    def debug(self, _message):
+        pass
+
+    info = warning = debug
+
+    def error(self, message):
+        text = re.sub(r"\x1b\[[0-9;]*m", "", str(message))
+        text = re.sub(r"^ERROR:\s*(?:\[[^\]]+\]\s*(?:[\w-]+:\s*)?)?", "", text)
+        self.last = collapse_text(re.split(r"; please report|\(caused by", text)[0])
+
+
 def _youtube_dl():
     from yt_dlp import YoutubeDL
     return YoutubeDL
@@ -807,6 +824,7 @@ def _collect_ytdlp(
     opts = _ydl_opts(cookies_browser, cookies_file=cookies_file, dateafter=after)
     cookie_header = cookie_header_from_netscape(cookies_file, "tiktok")
     if kind == FEED:
+        profile_url = url
         url = _tiktok_feed_url(url, log, cache_path, cookie_header=cookie_header)
         opts["extract_flat"] = "in_playlist"
         log("Listing videos…")
@@ -825,6 +843,16 @@ def _collect_ytdlp(
                 else:
                     raise _feed_error(url, exc, cache_path) from exc
             else:
+                raise _feed_error(url, exc, cache_path) from exc
+        if url != profile_url and not (info and _flatten_entries(info, url)):
+            # yt-dlp refuses the shorter ids of old accounts; the profile link still works.
+            log("The creator id gave nothing; trying the profile link.")
+            url = profile_url
+            try:
+                info = _extract(ydl_cls, url, opts, should_stop)
+            except StopRequested:
+                raise
+            except Exception as exc:
                 raise _feed_error(url, exc, cache_path) from exc
         listed = sum(1 for item in (info.get("entries") or []) if item) if info else 0
         raw = _flatten_entries(info, url)
@@ -895,7 +923,10 @@ def _collect_ytdlp(
     log("Reading post info…")
     # A watch URL can carry a playlist; collecting one post must stay one post.
     opts["noplaylist"] = True
+    errors = opts["logger"] = _ErrorLog()
     info = _extract(ydl_cls, url, opts, should_stop)
+    if not info and errors.last:
+        raise ValueError(errors.last)
     # Season pages sometimes slip through as SINGLE; never keep the season URL alone.
     if info and info.get("_type") == "playlist" and is_bilibili_season_url(url):
         return _collect_ytdlp(

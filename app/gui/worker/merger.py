@@ -2,7 +2,7 @@
 import os
 import threading
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QProgressDialog
 
 from app.core import merge, store
@@ -188,4 +188,4 @@ class MergeMixin:
             f"{os.path.basename(saved)}\n\nOpen its folder now?",
             buttons.Yes | buttons.No, buttons.Yes,
         ) == buttons.Yes:
-            _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(saved)))
+            self._open_folder_path(os.path.dirname(saved), select=saved)

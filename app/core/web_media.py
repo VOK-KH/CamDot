@@ -20,10 +20,10 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 from app.core.jobs import StopRequested, check_stop
-from app.core.runtime import resolve_ffmpeg
+from app.core.runtime import resolve_ffmpeg, yt_dlp_command_prefix
 from app.core.sysinfo import ffmpeg_hwaccel_args
 from app.core.urls import (
     detect_platform,
@@ -34,6 +34,7 @@ from app.core.urls import (
     instagram_shortcode,
     instagram_username,
     is_scraped_media_url,
+    MOVIE_DRAMA_PLATFORMS,
 )
 
 DEFAULT_UA = (
@@ -83,6 +84,49 @@ _EPISODE_HREF_RE = re.compile(
     re.IGNORECASE,
 )
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_EPISODE_NUMBER_RE = re.compile(r"(?:^|[-_/])(?:ep|episode|chapter)[-_]?(\d+)(?=$|[-_/])", re.IGNORECASE)
+_LANGUAGE_SEGMENT_RE = re.compile(r"[a-z]{2}(?:-[a-z]{2,4})?", re.IGNORECASE)
+# The site's own interface files: sounds, backgrounds and buttons, never a post.
+_SITE_ASSET_RE = re.compile(r"/(?:rsrc\.php|frontend_static)/", re.IGNORECASE)
+_NETSHORT_EPISODE_RE = re.compile(r'"episodeId":"(\d+)","episodeNo":(\d+),"isLock":(true|false)')
+
+
+def _ascii_url(url):
+    """Headers carry only Latin letters; percent-encode the rest and keep what is encoded."""
+    return quote(str(url or ""), safe="%/:=&?~#+!$,;'@()*[]")
+
+
+def _referer_for(media_url, page_url):
+    """What a browser sends: the whole page link on its own site, only the site elsewhere.
+
+    Some video servers refuse a request that names the page.
+    """
+    page, media = urlparse(page_url), urlparse(media_url)
+    if page.scheme and page.netloc and page.netloc.lower() != media.netloc.lower():
+        return f"{page.scheme}://{page.netloc}/"
+    return _ascii_url(page_url)
+
+
+def _page_key(url):
+    """(language, path) of a page with the episode number taken out, so one series matches."""
+    segs = [s for s in urlparse(url).path.split("/") if s]
+    lang = segs.pop(0).lower() if segs and _LANGUAGE_SEGMENT_RE.fullmatch(segs[0]) else ""
+    path = _EPISODE_NUMBER_RE.sub("", "/" + "/".join(segs)).lower()
+    return lang, re.sub(r"[-_/]+$", "", path)
+
+
+def _episode_number(url):
+    match = _EPISODE_NUMBER_RE.search(urlparse(url).path) or re.search(
+        r"(?:^|&)(?:ep|episode|chapter)=(\d+)", urlparse(url).query, re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def _netshort_page(page_html):
+    """(stream, [(number, locked)]) from a NetShort page; a locked episode has no stream."""
+    text = (page_html or "").replace('\\"', '"')
+    stream = re.search(r'"playVoucher":"(https?://[^"]+)"', text)
+    episodes = {int(no): lock == "true" for _id, no, lock in _NETSHORT_EPISODE_RE.findall(text)}
+    return _unescape_url(stream.group(1)) if stream else "", sorted(episodes.items())
 
 
 def _unescape_url(raw):
@@ -112,6 +156,8 @@ def _origin_headers(url, extra=None):
         headers["Referer"] = origin + "/"
     if extra:
         headers.update(extra)
+    if headers.get("Referer"):
+        headers["Referer"] = _ascii_url(headers["Referer"])
     return headers
 
 
@@ -172,7 +218,7 @@ _RETRY_DELAYS = (2, 5, 10)
 _CHUNK = 65536
 # (connect, read): a stalled server also delays Cancel, so keep the read wait short.
 _MEDIA_TIMEOUT = (15, 30)
-_VIDEO_BOX_EXTS = (".mp4", ".m4v", ".mov")
+_VIDEO_BOX_EXTS = (".mp4", ".m4v", ".mov", ".m4a")
 
 
 class MediaError(Exception):
@@ -301,7 +347,7 @@ def download_to_file(
     """
     headers = _origin_headers(referer or url)
     if referer:
-        headers["Referer"] = referer
+        headers["Referer"] = _referer_for(url, referer)
     if opener is not None or _urllib_is_mocked():
         streams = (_urllib_stream(opener),)
     else:
@@ -466,7 +512,11 @@ def _suno_media_info(url, page_html="", final_url=""):
     meta = _parse_meta_tags(page_html)
     title = meta.get("og:title") or meta.get("twitter:title") or song_id
     description = meta.get("og:description") or meta.get("description") or ""
-    audio_url = meta.get("og:audio") or f"https://cdn1.suno.ai/{song_id}.mp3"
+    # The page names the audio file it plays; the old fixed address now answers 403.
+    played = re.search(
+        rf'https?:(?:\\?/){{2}}[^\s"\'<>]+?{song_id}[^\s"\'<>]*?\.(?:m4a|mp3)', page_html or "", re.IGNORECASE)
+    audio_url = meta.get("og:audio") or (
+        played.group(0) if played else f"https://cdn1.suno.ai/{song_id}.mp3")
     video_url = meta.get("og:video") or f"https://cdn1.suno.ai/{song_id}.mp4"
     image_url = meta.get("og:image") or f"https://cdn2.suno.ai/image_{song_id}.jpeg"
     return {
@@ -2159,6 +2209,10 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
     streams = []
     images = []
     json_titles = []
+    if platform == "netshort":
+        stream, _episodes = _netshort_page(page_html)
+        if stream:
+            streams.append(stream)
 
     for key in ("og:video:secure_url", "og:video", "og:video:url", "twitter:player:stream", "og:audio"):
         if meta.get(key):
@@ -2203,7 +2257,7 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
     seen = set()
     # Prefer .mp4/.m3u8/.mp3 streams first, then images
     for stream_url in streams:
-        if stream_url in seen:
+        if stream_url in seen or stream_url in (url, final_url) or _SITE_ASSET_RE.search(stream_url):
             continue
         lower = stream_url.lower()
         if any(lower.endswith(ext) for ext in (".html", ".htm", ".js", ".css", ".json", ".xml")):
@@ -2212,7 +2266,7 @@ def extract_web_media(url, *, opener=None, timeout=20, cookie_header=""):
         media.append((_media_kind_for_url(stream_url), stream_url))
 
     for img_url in images:
-        if img_url in seen:
+        if img_url in seen or _SITE_ASSET_RE.search(img_url):
             continue
         seen.add(img_url)
         media.append(("image", img_url))
@@ -2254,6 +2308,8 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
     host = urlparse(final_url).netloc.lower().removeprefix("www.")
 
     if platform == "suno":
+        if "/song/" in urlparse(final_url).path:
+            return []  # One song; the others on its page are only suggestions.
         seen = set()
         entries = []
         for match in _SUNO_UUID_RE.finditer(page_html or ""):
@@ -2472,22 +2528,51 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
             if entries:
                 return entries
 
+    if platform == "netshort":
+        _stream, episodes = _netshort_page(page_html)
+        base = re.sub(r"-ep-\d+/?$", "", final_url.split("?")[0].split("#")[0])
+        name = re.split(r"\s*(?:Full Episodes|\|)", series_title)[0].strip() or series_title
+        locked = sum(1 for _no, lock in episodes if lock)
+        if locked and log:
+            log(f"Skipped {locked} locked NetShort episode(s); {len(episodes) - locked} free.")
+        if episodes:
+            slug = base.rstrip("/").rsplit("/", 1)[-1]
+            return [
+                {
+                    "url": base if no == 1 else f"{base}-ep-{no}",
+                    "id": slug if no == 1 else f"{slug}-ep-{no}",
+                    "title": f"{name} E{no}",
+                    "description": "",
+                    "uploader": name,
+                    "platform": "netshort",
+                    "webpage_url_domain": "netshort.com",
+                    "series": name,
+                    "series_url": base,
+                }
+                for no, lock in episodes if not lock
+            ]
+
     entries = []
+    page_url = final_url.split("#")[0]
+    page_key = _page_key(page_url)
     seen_urls = set()
     for href, inner in _HREF_RE.findall(page_html or ""):
-        full = urljoin(final_url, _unescape_url(href))
+        full = urljoin(final_url, _unescape_url(href)).split("#")[0]
         parts = urlparse(full)
         link_host = parts.netloc.lower().removeprefix("www.")
-        if link_host != host or full == final_url or full in seen_urls:
+        if link_host != host or full == page_url or full in seen_urls:
             continue
-        if not _EPISODE_HREF_RE.search(full):
+        if not _EPISODE_HREF_RE.search(full) or _page_key(full)[0] != page_key[0]:
             continue
         seen_urls.add(full)
         label = _html.unescape(_TAG_STRIP_RE.sub(" ", inner)).strip()
         label = re.sub(r"\s+", " ", label)
         segs = [s for s in parts.path.split("/") if s]
         ep_id = segs[-1] if segs else str(len(entries) + 1)
-        ep_title = label or f"{series_title} E{len(entries) + 1}".strip()
+        number = _episode_number(full)
+        if number and (label.isdigit() or label.lower().startswith("next")):
+            label = f"E{number}"
+        ep_title = label or f"{series_title} E{number or len(entries) + 1}".strip()
         if series_title and series_title.lower() not in ep_title.lower():
             ep_title = f"{series_title} {ep_title}".strip()
         entries.append({
@@ -2501,17 +2586,40 @@ def extract_web_feed(url, *, opener=None, timeout=20, cookie_header="", log=None
             "series": series_title,
             "series_url": final_url,
         })
-    return entries
+    # An episode page links the rest of its series and other dramas too: keep the series,
+    # and put the episode that was asked for back in its place.
+    same = [
+        item for item in entries
+        if _page_key(item["url"]) == page_key or _page_key(item["url"])[1].startswith(page_key[1] + "/")
+    ]
+    if not same or not page_key[1]:
+        return entries
+    numbers = [_episode_number(item["url"]) for item in same]
+    if _EPISODE_HREF_RE.search(page_url) or _episode_number(page_url) or 2 in numbers:
+        number = _episode_number(page_url) or (1 if 1 not in numbers else None)
+        if number and number not in numbers:
+            segs = [s for s in urlparse(page_url).path.split("/") if s]
+            same.append({
+                **same[0], "url": page_url, "id": segs[-1],
+                "title": f"{series_title} E{number}".strip(),
+                "description": f"{series_title} E{number}".strip(),
+            })
+            same.sort(key=lambda item: _episode_number(item["url"]) or number)
+    return same
 
 
 def _download_hls_with_ffmpeg(
     stream_url, dest_path, *, referer="", ffmpeg_location="", should_stop=None,
-    gpu_accel="auto", workers=4,
+    gpu_accel="auto", workers=4, log=None,
 ):
+    """Save a stream with ffmpeg, or with yt-dlp when ffmpeg cannot open it.
+
+    Some ffmpeg builds carry no up-to-date certificate list and refuse good sites.
+    """
     ffmpeg = resolve_ffmpeg(ffmpeg_location) or "ffmpeg"
     headers = f"User-Agent: {DEFAULT_UA}\r\n"
     if referer:
-        headers += f"Referer: {referer}\r\n"
+        headers += f"Referer: {_referer_for(stream_url, referer)}\r\n"
     cmd = [
         ffmpeg,
         "-y",
@@ -2523,6 +2631,32 @@ def _download_hls_with_ffmpeg(
         "-f", "mp4",  # dest_path is a .part file, so ffmpeg cannot guess the format
         dest_path,
     ]
+    if _run_quietly(cmd, should_stop) and video_file_is_whole(dest_path):
+        return True
+    if log:
+        log("ffmpeg could not save the stream; trying yt-dlp.")
+    temp = dest_path + ".ytdlp.mp4"
+    cmd = [
+        *yt_dlp_command_prefix(), "--quiet", "--no-playlist", "--no-cache-dir",
+        "--abort-on-unavailable-fragments", "--force-overwrites", "--ffmpeg-location", ffmpeg,
+        "--remux-video", "mp4", "--user-agent", DEFAULT_UA,
+        *(("--referer", _referer_for(stream_url, referer)) if referer else ()),
+        "--output", temp.replace("%", "%%"), "--", stream_url,
+    ]
+    try:
+        if not _run_quietly(cmd, should_stop) or not video_file_is_whole(temp):
+            return False
+        os.replace(temp, dest_path)
+        return True
+    finally:
+        folder, stem = os.path.split(temp.removesuffix(".mp4"))
+        for name in os.listdir(folder or "."):
+            if name.startswith(stem):
+                _remove_quietly(os.path.join(folder, name))
+
+
+def _run_quietly(cmd, should_stop):
+    """Run a tool to its end; True when it succeeded. Cancel stops it."""
     # ffmpeg stays silent while it works, so never block on its output: that hid Cancel.
     proc = subprocess.Popen(
         cmd,
@@ -2543,7 +2677,7 @@ def _download_hls_with_ffmpeg(
             proc.kill()
             proc.wait()
         raise
-    return proc.returncode == 0 and video_file_is_whole(dest_path)
+    return proc.returncode == 0
 
 
 def apply_caption_filename(path, caption, item_id):
@@ -2616,6 +2750,24 @@ def download_with_fallback(
     kinds = set(media_kinds or ("video", "music", "image"))
     media = info["media"]
     has_video_or_music = any(kind in ("video", "music") for kind, _u in media)
+    platform = detect_platform(url)
+    if platform == "suno" and "music" not in kinds:
+        if log:
+            log(f"[{item_id or info.get('id')}] this is a song; turn on Music in Views to save it.")
+        return False
+    if not has_video_or_music and kinds & {"video", "music"}:
+        # A picture on a page without a video is a cover or a notice, not the episode.
+        reason = ""
+        if platform in MOVIE_DRAMA_PLATFORMS:
+            reason = "no video on this page; the episode may be locked or only in the site's app"
+        elif "age-restricted" in f"{info.get('title')} {info.get('description')}".lower():
+            reason = "the site shows this post only to signed-in adults; add cookies in Settings → Tools"
+        elif "image" not in kinds:
+            reason = "this post has only pictures; turn on Image in Views to save them"
+        if reason:
+            if log:
+                log(f"[{item_id or info.get('id') or 'media'}] {reason}.")
+            return False
 
     selected = []
     seen_kinds = set()
@@ -2683,6 +2835,7 @@ def download_with_fallback(
                     should_stop=should_stop,
                     gpu_accel=gpu_accel,
                     workers=workers,
+                    log=log and (lambda text: log(f"[{rid}] {text}")),
                 )
                 if done:
                     os.replace(part, dest)
@@ -2736,6 +2889,8 @@ def download_with_fallback(
             raise
         except Exception as exc:
             if log:
+                if platform == "suno" and kind == "music":
+                    exc = "SUNO protects this song; it plays only on its own site"
                 log(f"[{rid}] {'Hongguo decrypt' if decoded else 'download'} failed: {exc}")
             continue
         finally:
@@ -2760,10 +2915,10 @@ def download_with_fallback(
                 info["quality"] = qual
             on_progress(url, done_event)
 
-    if not saved:
-        return False
+    wanted = {kind for kind, _u in selected} - {"image"}
+    if not saved or (wanted and all(_media_kind_for_url(path) == "image" for path in saved)):
+        return False  # A cover without its video or song is not a finished download.
 
-    platform = detect_platform(url)
     if log:
         log(f"[{rid}] saved {len(saved)} {platform} media file(s) via fallback library")
     if archive_path and rid:

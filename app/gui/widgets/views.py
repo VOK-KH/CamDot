@@ -7,7 +7,6 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
-    QLabel,
     QListWidget,
     QListWidgetItem,
     QVBoxLayout,
@@ -76,9 +75,9 @@ class ViewsPanel(QFrame):
         column.setContentsMargins(8, 6, 6, 6)
         column.setSpacing(4)
 
-        title = QLabel(tr("Views"))
-        title.setObjectName("viewsTitle")
-        column.addWidget(title)
+        self.kinds_all = self._heading("File types")
+        self.kinds_all.clicked.connect(self._toggle_all_kinds)
+        column.addWidget(self.kinds_all)
 
         for key, label in MEDIA_KINDS:
             box = QCheckBox(tr(label))
@@ -107,9 +106,9 @@ class ViewsPanel(QFrame):
         divider.setFixedHeight(1)
         column.addWidget(divider)
 
-        hosts_title = QLabel(tr("Host"))
-        hosts_title.setObjectName("viewsTitle")
-        column.addWidget(hosts_title)
+        self.hosts_all = self._heading("Host")
+        self.hosts_all.clicked.connect(self._toggle_all_hosts)
+        column.addWidget(self.hosts_all)
 
         self.host_list = QListWidget()
         self.host_list.setObjectName("viewsHostList")
@@ -117,7 +116,53 @@ class ViewsPanel(QFrame):
         self.host_list.setAlternatingRowColors(True)
         self.host_list.itemChanged.connect(self._on_host_changed)
         column.addWidget(self.host_list, 1)
+        self.filter_changed.connect(self._sync_headings)
         self.apply_icons(self._icon_color)
+        self._sync_headings()
+
+    @staticmethod
+    def _heading(text):
+        box = QCheckBox(tr(text))
+        box.setObjectName("viewsHeading")
+        box.setToolTip(tr("Tick or untick everything below"))
+        return box
+
+    def refresh_text(self):
+        """Say everything again after the language changed."""
+        for box, text in ((self.kinds_all, "File types"), (self.hosts_all, "Host")):
+            box.setText(tr(text))
+            box.setToolTip(tr("Tick or untick everything below"))
+        self.folder_group.setText(tr("Folder group"))
+        counts = dict(getattr(self, "_last_counts_snapshot", ((), ()))[1])
+        for key, label in MEDIA_KINDS:
+            self._kind_boxes[key].setText(f"{tr(label)} ({counts.get(key, 0)})")
+
+    def _toggle_all_kinds(self):
+        every = len(self.checked_kinds()) == len(self._kind_boxes)
+        self.set_checked_kinds(() if every else self._kind_boxes)
+
+    def _toggle_all_hosts(self):
+        items = [self.host_list.item(row) for row in range(self.host_list.count())]
+        every = all(item.checkState() == Qt.CheckState.Checked for item in items)
+        change = self._unchecked_hosts.add if every else self._unchecked_hosts.discard
+        self.host_list.blockSignals(True)
+        for item in items:
+            change(item.data(Qt.ItemDataRole.UserRole))
+            item.setCheckState(Qt.CheckState.Unchecked if every else Qt.CheckState.Checked)
+        self.host_list.blockSignals(False)
+        self.filter_changed.emit()
+
+    def _sync_headings(self):
+        """Each heading shows whether all, some or none of the boxes below are ticked."""
+        hosts = [self.host_list.item(row).checkState() == Qt.CheckState.Checked
+                 for row in range(self.host_list.count())]
+        kinds = [box.isChecked() for box in self._kind_boxes.values()]
+        for heading, states in ((self.kinds_all, kinds), (self.hosts_all, hosts)):
+            heading.setCheckState(
+                Qt.CheckState.Unchecked if not any(states)
+                else Qt.CheckState.Checked if all(states)
+                else Qt.CheckState.PartiallyChecked)
+            heading.setEnabled(bool(states))
 
     def apply_icons(self, color):
         """Recolor kind and host icons to match the window theme."""
@@ -158,6 +203,7 @@ class ViewsPanel(QFrame):
             box.blockSignals(True)
             box.setChecked(key in wanted)
             box.blockSignals(False)
+        self._sync_headings()
         if emit:
             self.filter_changed.emit()
 
@@ -184,7 +230,7 @@ class ViewsPanel(QFrame):
             return
         self._last_counts_snapshot = snapshot
         for key, label in MEDIA_KINDS:
-            self._kind_boxes[key].setText(f"{label} ({int(kinds.get(key, 0))})")
+            self._kind_boxes[key].setText(f"{tr(label)} ({int(kinds.get(key, 0))})")
         self.host_list.blockSignals(True)
         self.host_list.clear()
         for host, count in sorted(hosts.items(), key=lambda item: (-item[1], item[0])):
@@ -202,6 +248,7 @@ class ViewsPanel(QFrame):
             )
             self.host_list.addItem(item)
         self.host_list.blockSignals(False)
+        self._sync_headings()
 
     def _refresh_host_icons(self):
         self.host_list.blockSignals(True)
