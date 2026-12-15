@@ -83,7 +83,17 @@ def icon(name, color="#1c1e21", size=18):
     renderer.render(painter)
     painter.end()
     pixmap.setDevicePixelRatio(2.0)
-    return QIcon(pixmap)
+    result = QIcon(pixmap)
+    # Qt's own disabled version barely differs for a white glyph on a dark bar.
+    faded = QPixmap(pixmap.size())
+    faded.setDevicePixelRatio(2.0)
+    faded.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(faded)
+    painter.setOpacity(0.35)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    result.addPixmap(faded, QIcon.Mode.Disabled)
+    return result
 
 
 @lru_cache(maxsize=64)

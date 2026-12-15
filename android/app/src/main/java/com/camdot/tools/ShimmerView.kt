@@ -35,7 +35,7 @@ class ShimmerView @JvmOverloads constructor(
         val radius = if (height < dp(24)) height / 2f else dp(12).toFloat()
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         paint.shader = null
-        paint.color = 0xFF2A2A2E.toInt()
+        paint.color = 0xFF1A2230.toInt()
         canvas.drawRoundRect(rect, radius, radius, paint)
         val travel = width * 1.6f
         val start = -width * 0.6f + Pulse.phase * travel
@@ -44,7 +44,7 @@ class ShimmerView @JvmOverloads constructor(
             0f,
             start + width * 0.55f,
             height * 0.2f,
-            intArrayOf(0x002A2A2E, 0xFF6A6A74.toInt(), 0x002A2A2E),
+            intArrayOf(0x002A2A2E, 0xFF34465E.toInt(), 0x002A2A2E),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP,
         )

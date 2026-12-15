@@ -1232,13 +1232,25 @@ class ReelModel(QAbstractTableModel):
             reels[row], reels[other] = reels[other], reels[row]
             chosen.remove(row)
             chosen.add(other)
+        self._reorder(reels)
+        return sorted(chosen)
+
+    def move_rows_to_edge(self, rows, top):
+        """Bring source rows to the start or end of the list, keeping their own order."""
+        wanted = {int(row) for row in rows if 0 <= int(row) < len(self._reels)}
+        picked = [reel for row, reel in enumerate(self._reels) if row in wanted]
+        rest = [reel for row, reel in enumerate(self._reels) if row not in wanted]
+        self._reorder(picked + rest if top else rest + picked)
+        start = 0 if top else len(rest)
+        return list(range(start, start + len(picked)))
+
+    def _reorder(self, reels):
         if reels == self._reels:
-            return indexes
+            return
         self.beginResetModel()
         self._reels = reels
         self._reindex()
         self.endResetModel()
-        return sorted(chosen)
 
     def reel_at(self, row):
         return self._reels[row]
@@ -1663,7 +1675,7 @@ class ReelFilterProxy(QSortFilterProxyModel):
     def _haystack(self, reel):
         """The text the filter searches, narrowed to the chosen field."""
         if self._field == "title":
-            return " ".join((reel.title, reel.description))
+            return " ".join((reel.title, reel.description, reel.series))
         if self._field == "id":
             return reel.rid
         if self._field == "uploader":
@@ -1673,7 +1685,8 @@ class ReelFilterProxy(QSortFilterProxyModel):
         if self._field == "url":
             return reel.url
         return " ".join(
-            (reel.url, reel.rid, reel.title, reel.description, reel.uploader, reel.platform)
+            (reel.url, reel.rid, reel.title, reel.description, reel.uploader, reel.platform,
+             reel.series)
         )
 
     def _reel_matches(self, reel):

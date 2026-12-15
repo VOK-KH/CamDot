@@ -168,8 +168,42 @@ def _win_mod():
     return _w
 
 
+MERGE_CHECK_LIMIT = 200
+
+
 class _ReelTreeView(QTreeView):
     """Tree table that never auto-scrolls horizontally away from the Name column."""
+
+    MIN_TITLE = 260
+    _fitting = False
+    title_locked = False
+
+    def fit_title(self):
+        """Name fills the spare room, and scrolls sideways instead of collapsing without it."""
+        header = self.header()
+        if self._fitting or header.count() <= COL_TITLE or self.isColumnHidden(COL_TITLE):
+            return
+        others = sum(
+            header.sectionSize(column) for column in range(header.count())
+            if column != COL_TITLE and not header.isSectionHidden(column)
+        )
+        self._fitting = True
+        try:
+            if self.viewport().width() - others >= self.MIN_TITLE:
+                header.setSectionResizeMode(COL_TITLE, QHeaderView.ResizeMode.Stretch)
+            else:
+                narrow = (QHeaderView.ResizeMode.Fixed if self.title_locked
+                          else QHeaderView.ResizeMode.Interactive)
+                if (header.sectionResizeMode(COL_TITLE) != narrow
+                        or header.sectionSize(COL_TITLE) < self.MIN_TITLE):
+                    header.setSectionResizeMode(COL_TITLE, narrow)
+                    self.setColumnWidth(COL_TITLE, self.MIN_TITLE)
+        finally:
+            self._fitting = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_title()
 
     def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
         hbar = self.horizontalScrollBar()
@@ -314,10 +348,50 @@ class TableColumnsMixin:
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_header_menu)
         table.selectionModel().selectionChanged.connect(self._fill_properties)
+        table.selectionModel().selectionChanged.connect(self._sync_action_states)
+        for signal in (tree.modelReset, tree.rowsInserted, tree.rowsRemoved):
+            signal.connect(self._sync_action_states)
+        proxy.dataChanged.connect(self._queue_action_sync)  # check boxes
+        header.sectionResized.connect(
+            lambda column, *_sizes, t=table: t.fit_title() if column != COL_TITLE else None)
         table.setSortingEnabled(False)
         self._reset_columns(table, hidden)
-        table.empty_hint = EmptyTableHint(table, tr(empty_message))
+        table.empty_hint = EmptyTableHint(
+            table, tr(empty_message),
+            "Paste links (F5), or turn on the Grabber and copy a link.",
+            (("Add New Links", self._add_links), ("Browse DramaBox…", self._browse_dramabox)),
+            total=proxy.sourceModel().rowCount,
+        )
         return table
+
+    def _sync_action_states(self, *_args):
+        """Grey out toolbar buttons that have nothing to act on."""
+        if not hasattr(self, "merge_btn") or getattr(self, "table", None) is None:
+            return
+        model, _proxy, table = self._pack()
+        idle = not self.stop_btn.isEnabled()
+        picked = sum(part.height() for part in table.selectionModel().selection())
+        for button in (self.top_btn, self.up_btn, self.down_btn, self.bottom_btn):
+            button.setEnabled(idle and picked > 0)
+        # Delete falls back to the checked rows when nothing is selected.
+        self.remove_btn.setEnabled(idle and (
+            picked > 0 or any(model.reel_at(row).checked for row in range(model.rowCount()))))
+        # Reading thousands of rows to decide is too slow; let the merge itself explain then.
+        self.merge_btn.setEnabled(model is self.model and picked > 0 and (
+            picked > MERGE_CHECK_LIMIT or len(self._merge_rows()) > 1))
+        for action in getattr(self, "row_edit_actions", ()):
+            action.setEnabled(idle)
+
+    def _queue_action_sync(self, *_args):
+        """Rows change often while downloading, so look once per turn of the event loop."""
+        if getattr(self, "_action_sync_queued", False):
+            return
+        self._action_sync_queued = True
+        QTimer.singleShot(0, self._flush_action_sync)
+
+    def _flush_action_sync(self):
+        self._action_sync_queued = False
+        self._sync_action_states()
 
     def _on_variant_quality_chosen(self, index, quality):
         delegate = self.sender()
@@ -355,9 +429,8 @@ class TableColumnsMixin:
                 else:
                     mode = QHeaderView.ResizeMode.Interactive
                 header.setSectionResizeMode(column, mode)
-            if view.columnWidth(COL_TITLE) < 180:
-                header.setSectionResizeMode(COL_TITLE, QHeaderView.ResizeMode.Interactive)
-                view.setColumnWidth(COL_TITLE, COLUMN_WIDTHS.get(COL_TITLE, 260))
+            view.title_locked = self._columns_locked
+            view.fit_title()
 
     def _set_columns_locked(self, locked):
         self._columns_locked = bool(locked)
@@ -390,6 +463,12 @@ class TableColumnsMixin:
         if visible and not table.columnWidth(column):
             table.setColumnWidth(column, COLUMN_WIDTHS.get(column, 100))
 
+    def _fit_columns(self, table):
+        for column in range(len(COLUMNS)):
+            if column not in FIXED_COLUMNS and not table.isColumnHidden(column):
+                table.resizeColumnToContents(column)
+        table.fit_title()
+
     def _build_column_menu(self):
         """The header menu: one checkable item per column, then layout actions."""
         _model, _proxy, table = self._pack()
@@ -406,7 +485,7 @@ class TableColumnsMixin:
         menu.addSeparator()
         color = self._icon_color()
         fit = menu.addAction(icons.icon("select-all", color), tr("Fit columns to content"))
-        handlers[fit] = lambda checked: table.resizeColumnsToContents()
+        handlers[fit] = lambda checked: self._fit_columns(table)
         reset = menu.addAction(icons.icon("refresh", color), tr("Reset columns"))
         handlers[reset] = lambda checked: self._reset_columns(table)
         lock = menu.addAction(tr("Lock column layout"))
@@ -488,15 +567,22 @@ class TableColumnsMixin:
             return
         if self.tabs.currentIndex() == TAB_GRABBER:
             self.overview.show_readings(tr("Grabber Overview"), self._grabber_readings())
+            self.overview.show_progress(0, 0)
         else:
             self.overview.show_readings(tr("Download Overview"), self._download_readings())
+            self.overview.show_progress(
+                self.model.counts().get("done", 0), self.model.rowCount())
 
     def _download_readings(self):
         data = self.model.overview()
         counts = data["counts"]
         return (
+            (tr("Packages"), str(self.model.package_count())),
             (tr("Links"), str(data["links"])),
+            (tr("Total size"), sysinfo.human_bytes(data["bytes_total"])),
+            (tr("Hosts"), str(data["hosts"])),
             (tr("Done"), str(counts.get("done", 0))),
+            (tr("Failed"), str(counts.get("failed", 0) + counts.get("cancelled", 0))),
             (tr("Speed"), f"{sysinfo.human_bytes(data['speed'])}/s"),
             (tr("Line"), self.stats["line"].text() if "line" in getattr(self, "stats", {}) else "—"),
             (tr("Left"), sysinfo.human_bytes(data["bytes_left"])),
@@ -506,7 +592,10 @@ class TableColumnsMixin:
     def _grabber_readings(self):
         data = self.grab_model.overview()
         return (
+            (tr("Packages"), str(self.grab_model.package_count())),
             (tr("Links"), str(data["links"])),
+            (tr("Total size"), sysinfo.human_bytes(data["bytes_total"])),
+            (tr("Hosts"), str(data["hosts"])),
             (tr("Checked"), str(data["checked"])),
             (tr("Known"), str(data["sized"])),
             (tr("Unknown"), str(data["unsized"])),
@@ -599,10 +688,11 @@ class TableColumnsMixin:
 
         self.status = QLabel("Idle")
         self.status.hide()
-        self.counter = QLabel("0 ● 0")
+        self.counter = QLabel()
         self.counter.setObjectName("jobCounter")
         row.addWidget(self.counter)
 
+        self.retry_btn = self._bar_pill("Retry failed", "refresh", self._retry_and_start)
         self.continue_btn = self._bar_pill(
             "Continue login", "login", self._continue_login)
         self.cancel_btn = self._bar_pill("Cancel", "cancel", self._cancel)
@@ -615,10 +705,16 @@ class TableColumnsMixin:
         self.download_btn.setToolTip(
             "Download remaining items. Finished files are skipped; partial files resume."
         )
-        for button in (self.continue_btn, self.cancel_btn, self.add_btn, self.download_btn):
+        for button in (self.retry_btn, self.continue_btn, self.cancel_btn,
+                       self.add_btn, self.download_btn):
             row.addWidget(button)
+        # These only appear while there is something for them to do.
+        for button in (self.retry_btn, self.continue_btn, self.cancel_btn):
+            button.setEnabled(False)
+            button.hide()
         self.options_btn = self._tool_button(
             "settings", "Download and Grabber options", lambda: None)
+        self.options_btn.setObjectName("optionsBtn")
         self.options_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.options_menu = QMenu(self)
         self.options_btn.setMenu(self.options_menu)
@@ -643,16 +739,30 @@ class TableColumnsMixin:
         self.save_path_edit.editingFinished.connect(self._commit_save_path)
         row.addWidget(self.save_path_btn)
         row.addWidget(self.save_path_edit, 1)
+        self.open_folder_btn = self._tool_button(
+            "external", "Open download folder",
+            lambda: self._open_folder_path(self._output_root()))
+        row.addWidget(self.open_folder_btn)
         return group
 
     def _browse_save_path(self):
-        path = QFileDialog.getExistingDirectory(
-            self, "Save downloads to", self._output_root(),
-        )
+        path = self._choose_folder(
+            tr("Save downloads to"), self._output_root(),
+            subfolders=self._item_subfolders(), on_subfolders=self._set_item_subfolders)
         if not path:
             return
         self.save_path_edit.setText(os.path.normpath(path))
         self._commit_save_path()
+
+    def _item_subfolders(self):
+        return self._settings.value("group_downloads", False, bool) or self._folder_group()
+
+    def _set_item_subfolders(self, enabled):
+        if enabled == self._item_subfolders():
+            return
+        self._settings.setValue("group_downloads", enabled)
+        if not enabled and self._folder_group():
+            self.views.set_folder_group(False)  # Folder group makes subfolders too.
 
     def _commit_save_path(self):
         path = self.save_path_edit.text().strip() or self._output_root()
@@ -762,9 +872,9 @@ class TableColumnsMixin:
         self._apply_views_filter()
 
     def _apply_filter(self, *args):
-        """Views (kind + host) filter the tables; the text proxy stays empty."""
+        """The search box and Views (kind + host) filter both tables."""
         for proxy in (self.proxy, self.grab_proxy):
-            proxy.set_field("all")
-            proxy.set_text("")
+            proxy.set_field(self.search_field.currentData())
+            proxy.set_text(self.search_edit.text())
         self._apply_views_filter()
         self._sync_header_check()

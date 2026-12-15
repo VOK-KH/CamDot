@@ -45,6 +45,11 @@ RECENT_URL_LIMIT = 20
 FRAME_MARGIN = 5
 # How far the floating Grabber monitor sits from the corner it parks in.
 FLOAT_MARGIN = 12
+# What the search box can look in: (filter key, label).
+SEARCH_FIELDS = (
+    ("title", "Name"), ("all", "All fields"), ("host", "Host"),
+    ("uploader", "Uploader"), ("url", "Link"),
+)
 TAB_DOWNLOAD = 0
 TAB_GRABBER = 1
 EDGE_CURSORS = {

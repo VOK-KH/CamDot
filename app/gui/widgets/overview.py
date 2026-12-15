@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -12,10 +13,10 @@ from PySide6.QtWidgets import (
 
 
 class OverviewPanel(QWidget):
-    """A title line plus two rows of readings, filled column by column."""
+    """A title line, two rows of readings, and a bar for how much of the list is done."""
 
     ROWS = 2
-    MIN_HEIGHT = 56
+    MIN_HEIGHT = 68
     MAX_HEIGHT = 104
     close_clicked = Signal()
 
@@ -52,6 +53,14 @@ class OverviewPanel(QWidget):
         self.grid.setHorizontalSpacing(6)
         self.grid.setVerticalSpacing(0)
         column.addLayout(self.grid)
+
+        self.bar = QProgressBar()
+        self.bar.setObjectName("overviewBar")
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(4)
+        self.bar.hide()
+        column.addWidget(self.bar)
+        column.addStretch(1)
         self._values = {}
 
     def show_readings(self, title, readings):
@@ -62,6 +71,13 @@ class OverviewPanel(QWidget):
             self._rebuild(names)
         for name, text in readings:
             self._values[name].setText(text)
+
+    def show_progress(self, done, total):
+        """Fill the bar to `done` of `total` items; no bar for an empty total."""
+        self.bar.setVisible(total > 0)
+        if total > 0:
+            self.bar.setRange(0, total)
+            self.bar.setValue(done)
 
     def reading(self, name):
         """The value label for `name`, so callers can read what is on screen."""
@@ -79,17 +95,17 @@ class OverviewPanel(QWidget):
         # A value that grows must not shove its neighbours sideways every tick.
         width = self.fontMetrics().horizontalAdvance("888.8 MB/s")
         for index, name in enumerate(names):
-            row, cell = index % self.ROWS, index // self.ROWS
             label = QLabel(f"{name}:")
             label.setObjectName("overviewName")
-            label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            pair, row = divmod(index, self.ROWS)
+            label.setContentsMargins(14 if pair else 0, 0, 0, 0)
             value = QLabel("—")
             value.setObjectName("overviewValue")
             value.setMinimumWidth(width)
-            self.grid.addWidget(label, row, cell * 2)
-            self.grid.addWidget(value, row, cell * 2 + 1)
+            self.grid.addWidget(label, row, pair * 2)
+            self.grid.addWidget(value, row, pair * 2 + 1)
             self._values[name] = value
-        columns = -(-len(names) // self.ROWS)
-        for index in range(columns):
-            self.grid.setColumnStretch(index * 2, 0)
-            self.grid.setColumnStretch(index * 2 + 1, 1)
+        # Spare width goes after the last reading, so the pairs stay together.
+        spare = -(-len(names) // self.ROWS) * 2
+        for column in range(max(self.grid.columnCount(), spare + 1)):
+            self.grid.setColumnStretch(column, 1 if column == spare else 0)

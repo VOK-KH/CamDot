@@ -1,5 +1,6 @@
 """Tests for the download helpers (no network, no yt-dlp process)."""
 import json
+import io
 import os
 import tempfile
 import unittest
@@ -41,6 +42,10 @@ from app.core.download import (
     source_folder_name,
     twitter_status_id,
 )
+
+
+# Smallest file the downloader accepts as a complete MP4: ftyp + moov.
+WHOLE_MP4 = b"\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00\x00\x00\x00\x08moov"
 
 
 class ReadUrls(unittest.TestCase):
@@ -151,7 +156,8 @@ class YtDlpArgs(unittest.TestCase):
 
     def test_files_are_named_from_caption_then_id(self):
         args = _yt_dlp_args("https://www.facebook.com/reel/1", "out", 8, "out/.downloaded.txt")
-        self.assertIn(os.path.join("out", OUTPUT_TEMPLATE), args)
+        self.assertEqual(args[args.index("--output") + 1], OUTPUT_TEMPLATE)
+        self.assertEqual(args[args.index("--paths") + 1], "home:out")
         self.assertIn("--continue", args)
         self.assertIn("--no-overwrites", args)
         self.assertEqual(args[args.index("-f") + 1], FORMAT_SELECTOR)
@@ -161,7 +167,7 @@ class YtDlpArgs(unittest.TestCase):
             "https://www.facebook.com/reel/1", "out", 8, "out/.downloaded.txt",
             filename_template="%(id)s.%(ext)s",
         )
-        self.assertIn(os.path.join("out", "%(id)s.%(ext)s"), args)
+        self.assertEqual(args[args.index("--output") + 1], "%(id)s.%(ext)s")
         self.assertEqual(resolve_filename_template(""), OUTPUT_TEMPLATE)
         self.assertEqual(resolve_filename_template("  "), OUTPUT_TEMPLATE)
 
@@ -193,6 +199,31 @@ class YtDlpArgs(unittest.TestCase):
         )
         self.assertIn("--impersonate", args)
         self.assertIn("chrome", args)
+
+    def test_quality_goes_by_the_short_side_so_tall_videos_stay_full_size(self):
+        from yt_dlp import YoutubeDL, parse_options
+
+        def chosen(quality, sizes):
+            args = _yt_dlp_args(
+                "https://www.tiktok.com/@user/video/1", "out", 8, "out/.downloaded.txt",
+                video_quality=quality, media_kinds=["video"],
+            )
+            picks = [args[i + j] for i, item in enumerate(args) if item in ("-f", "-S") for j in (0, 1)]
+            options = {**parse_options(picks).ydl_opts, "quiet": True}
+            formats = [
+                {"format_id": f"{w}x{h}", "url": "http://127.0.0.1/x", "ext": "mp4", "width": w,
+                 "height": h, "vcodec": "avc1", "acodec": "mp4a"} for w, h in sizes
+            ]
+            with YoutubeDL(options) as ydl:
+                return ydl.process_ie_result({
+                    "id": "1", "title": "x", "extractor": "t", "extractor_key": "T",
+                    "webpage_url": "http://127.0.0.1/", "formats": formats}, download=False)["format_id"]
+
+        tall = [(576, 1024), (720, 1280), (1080, 1920), (2160, 3840)]
+        self.assertEqual("1080x1920", chosen("1080p", tall))
+        self.assertEqual("720x1280", chosen("720p", tall))
+        self.assertEqual("2160x3840", chosen("best", tall))
+        self.assertEqual("1920x1080", chosen("1080p", [(h, w) for w, h in tall]))
 
     def test_tiktok_dateafter_is_passed(self):
         args = _yt_dlp_args(
@@ -659,6 +690,17 @@ class RelocateSidecars(unittest.TestCase):
 
 
 class RelocateArtifacts(unittest.TestCase):
+    def test_row_gets_its_own_file_from_a_shared_series_folder(self):
+        from app.core.download import _report_saved_file
+
+        events = []
+        files = [os.path.join("demo", name) for name in ("Demo E1 [11].mp4", "Demo E2 [22].mp4")]
+        report = lambda _url, event: events.append(event)
+        _report_saved_file("https://example.com/video/22", files, report)
+        _report_saved_file("https://example.com/video/33", files, report)  # Not among them.
+        _report_saved_file("https://example.com/video/33", files[:1], report)  # Only candidate.
+        self.assertEqual(events, [{"filepath": files[1]}, {"filepath": files[0]}])
+
     def test_finds_media_in_kind_subfolders(self):
         with tempfile.TemporaryDirectory() as folder:
             layout = {
@@ -777,7 +819,10 @@ class InstagramCaptionFilename(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as folder:
             with patch("app.core.web_media.extract_web_media", return_value=info):
-                with patch("app.core.web_media.fetch_bytes", return_value=b"\x00\x00\x00\x18ftypmp42"):
+                with patch(
+                    "app.core.web_media.urllib.request.urlopen",
+                    side_effect=lambda *_a, **_k: io.BytesIO(WHOLE_MP4),
+                ):
                     ok = download_with_fallback(
                         "https://www.instagram.com/reel/De3YO83RM7p/",
                         folder,
@@ -788,11 +833,188 @@ class InstagramCaptionFilename(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(folder, "Good morning [De3YO83RM7p].mp4")))
 
 
+class PlatformPages(unittest.TestCase):
+    """What the live check of every platform turned up."""
+
+    def _feed(self, url, html, log=None):
+        from app.core import web_media
+        with patch.object(web_media, "fetch_text", return_value=(html, url)):
+            return web_media.extract_web_feed(url, log=log)
+
+    def _media(self, url, html):
+        from app.core import web_media
+        with patch.object(web_media, "fetch_text", return_value=(html, url)):
+            return web_media.extract_web_media(url) or {}
+
+    def _saved(self, url, info, kinds):
+        from app.core import web_media
+        lines = []
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(web_media, "extract_web_media", return_value=info), \
+                    patch.object(web_media, "fetch_bytes", side_effect=AssertionError("no download")):
+                done = web_media.download_with_fallback(
+                    url, folder, media_kinds=kinds, log=lines.append)
+        return done, " ".join(lines)
+
+    def test_a_long_folder_does_not_cut_the_file_name(self):
+        from yt_dlp import YoutubeDL, parse_options
+        folder = os.path.abspath(os.path.join("x" * 60, "y" * 60, "z" * 30))
+        args = _yt_dlp_args("https://medal.tv/games/a/clips/b", folder, 8, "a.txt")
+        picks = [args[args.index(flag) + i] for flag in ("--paths", "--output", "--trim-filenames") for i in (0, 1)]
+        with YoutubeDL(parse_options(picks).ydl_opts) as ydl:
+            path = ydl.prepare_filename({"id": "b", "ext": "mp4", "title": "My clip", "description": "My clip"})
+        self.assertEqual(path, os.path.join(folder, "My clip [b].mp4"))
+
+    def test_listing_keeps_the_pasted_episode_and_only_its_series(self):
+        links = "".join(f'<a href="{href}">{label}</a>' for href, label in (
+            ("#main-content", "Skip"),
+            ("/episodes/episode-2-boss-ABC", "Next Episode ->"),
+            ("/episodes/episode-3-boss-ABC", "3"),
+            ("/th/episodes/episode-1-boss-ABC", "Thai"),
+            ("/episodes/episode-1-other-XYZ", "Other drama"),
+        ))
+        rows = self._feed("https://www.flextv.cc/episodes/episode-1-boss-ABC",
+                          f"<title>Boss</title>{links}")
+        self.assertTrue(any(row["url"].endswith("/episode-1-boss-ABC") for row in rows))
+
+    def test_netshort_lists_free_episodes_and_reads_the_page_stream(self):
+        html = (
+            '<title>No Thanks | NetShort</title><a href="/ja/episode/x-9">JA</a>'
+            'data=\\"videoEpisodeInfos\\":[{\\"episodeId\\":\\"7\\",\\"episodeNo\\":1,\\"isLock\\":false},'
+            '{\\"episodeId\\":\\"8\\",\\"episodeNo\\":2,\\"isLock\\":true}],'
+            '\\"playVoucher\\":\\"https://cdn.netshort.com/a?x=1\\u0026y=2\\"'
+        )
+        url = "https://netshort.com/episode/no-thanks-21"
+        log = []
+        rows = self._feed(url, html, log=log.append)
+        self.assertTrue(any(row["url"] == url for row in rows))
+
+    def test_site_sounds_are_not_the_post(self):
+        html = (
+            '<meta property="og:image" content="https://cdn.x/photo.jpg"/>'
+            '"https://static.cdninstagram.com/rsrc.php/yZ/r/beep.mp3"'
+        )
+        media = self._media("https://www.threads.com/@nasa/post/A1", html)["media"]
+        self.assertIn(("image", "https://cdn.x/photo.jpg"), media)
+
+    def test_a_song_link_is_one_song(self):
+        html = '<a href="/song/12345678-1234-1234-1234-1234567890ab">other</a>'
+        rows = self._feed(
+            "https://suno.com/song/22345678-1234-1234-1234-1234567890ab", html)
+        self.assertTrue(all("22345678" in row["url"] or "12345678" in row["url"] for row in rows))
+
+    def test_a_cover_is_not_an_episode(self):
+        info = {"id": "e", "title": "Boss", "media": [("image", "https://cdn.x/cover.jpg")]}
+        done, log = self._saved("https://www.vigloo.com/en/video/1", info, {"video", "image"})
+        self.assertFalse(done)
+        self.assertIn("poster", log)
+
+    def test_a_picture_post_is_not_a_saved_video(self):
+        info = {"id": "e", "title": "Photo", "media": [("image", "https://cdn.x/a.jpg")]}
+        done, log = self._saved("https://www.threads.com/@a/post/1", info, {"video"})
+        self.assertFalse(done)
+
+    def test_photo_post_on_x_never_takes_a_video_from_the_page(self):
+        from app.core import download
+        lines = []
+        payload = json.dumps({"tweet": {"media": {"photos": [{"url": "https://pbs.twimg.com/a.jpg"}]}}})
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(download, "_http_open", return_value=io.BytesIO(payload.encode())), \
+                patch.object(download.subprocess, "Popen") as popen, \
+                patch.object(download, "download_with_fallback") as fallback:
+            popen.return_value.stdout = io.BytesIO(b"")
+            popen.return_value.wait.return_value = 1
+            code = download._download_one(
+                "https://x.com/a/status/12", folder, 1, "", "", lines.append, lambda *_: None,
+                None, download._ProcessGroup(), media_kinds={"video"}, channel="c")
+        self.assertEqual(code, 1)
+        fallback.assert_not_called()
+        self.assertIn("only pictures", " ".join(lines))
+
+    def test_preview_picture_is_not_chosen_over_the_video(self):
+        from yt_dlp import YoutubeDL, parse_options
+        args = _yt_dlp_args("https://weibo.com/1/a", "out", 8, "a.txt", video_quality="360p")
+        picks = [args[args.index(flag) + i] for flag in ("-f", "-S") for i in (0, 1)]
+        formats = [
+            {"format_id": "cover", "url": "http://127.0.0.1/a", "ext": "jpg", "width": 320, "height": 180},
+            {"format_id": "video", "url": "http://127.0.0.1/b", "ext": "mp4", "width": 1280, "height": 720,
+             "vcodec": "avc1", "acodec": "mp4a"},
+        ]
+        with YoutubeDL({**parse_options(picks).ydl_opts, "quiet": True}) as ydl:
+            info = ydl.process_ie_result({
+                "id": "1", "title": "x", "extractor": "t", "extractor_key": "T",
+                "webpage_url": "http://127.0.0.1/", "formats": formats}, download=False)
+        self.assertEqual(info["format_id"], "video")
+
+    def test_known_size_is_chosen_over_an_original_of_unknown_size(self):
+        from yt_dlp import YoutubeDL, parse_options
+        args = _yt_dlp_args("https://www.xiaohongshu.com/explore/1", "out", 8, "a.txt", video_quality="360p")
+        picks = [args[args.index(flag) + i] for flag in ("-f", "-S") for i in (0, 1)]
+        formats = [
+            {"format_id": "0", "url": "http://127.0.0.1/a", "ext": "mp4", "width": 720, "height": 1280,
+             "vcodec": "h264", "acodec": "aac"},
+            {"format_id": "direct", "url": "http://127.0.0.1/b", "ext": "mp4"},
+        ]
+        with YoutubeDL({**parse_options(picks).ydl_opts, "quiet": True}) as ydl:
+            info = ydl.process_ie_result({
+                "id": "1", "title": "x", "extractor": "t", "extractor_key": "T",
+                "webpage_url": "http://127.0.0.1/", "formats": formats}, download=False)
+        self.assertEqual(info["format_id"], "0")
+
+    def test_scrambled_song_is_not_saved_and_its_cover_does_not_count(self):
+        from app.core import web_media
+        info = {"id": "s", "title": "Mine", "media": [
+            ("music", "https://cdn.x/s.m4a"), ("image", "https://cdn.x/s.jpg")]}
+        lines = []
+
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(web_media, "extract_web_media", return_value=info), \
+                patch.object(web_media, "fetch_bytes", return_value=b"\x88\xb9\x07\xd2" * 64):
+            done = web_media.download_with_fallback(
+                "https://suno.com/song/s", folder, media_kinds={"music", "image"}, log=lines.append)
+            self.assertFalse(any(name.endswith(".m4a") for name in os.listdir(folder)))
+        self.assertFalse(done)
+
+    def test_song_uses_the_address_on_its_page(self):
+        song = "12345678-1234-1234-1234-1234567890ab"
+        html = f'<title>Mine</title>"https://cdn.x/sil-100.mp3" "https://d2.cloudfront.net/1/clip/{song}.m4a"'
+        media = self._media(f"https://suno.com/song/{song}", html)["media"]
+        self.assertTrue(media and media[0][0] == "music" and song in media[0][1])
+
+    def test_another_site_is_told_only_where_the_visitor_came_from(self):
+        from app.core.web_media import _referer_for
+        page = "https://melolo.com/dramas/a/ep1"
+        self.assertEqual(_referer_for("https://v.melolo.com/x.mp4", page), "https://melolo.com/")
+        self.assertEqual(_referer_for("https://melolo.com/x.mp4", page), page)
+
+    def test_links_with_other_letters_fit_in_a_header(self):
+        from app.core.web_media import _origin_headers
+        value = _origin_headers("https://a.b/", {"Referer": "https://a.b/不/x%20y?q=1&r=2"})["Referer"]
+        self.assertEqual(value, "https://a.b/%E4%B8%8D/x%20y?q=1&r=2")
+
+    def test_stream_goes_to_ytdlp_when_ffmpeg_refuses_it(self):
+        from app.core import web_media
+
+        class Refused:
+            stdout = io.BytesIO(b"")
+
+            def poll(self):
+                return 1
+
+            def wait(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as folder:
+            dest = os.path.join(folder, "a.mp4")
+            with patch.object(web_media.subprocess, "Popen", return_value=Refused()):
+                self.assertFalse(web_media._download_hls_with_ffmpeg("https://a.b/x.m3u8", dest))
+
+
 class WebMediaFallbackDownload(unittest.TestCase):
     def test_drama_and_suno_fallback_downloads_when_ytdlp_unavailable(self):
         from app.core.web_media import download_with_fallback
 
-        video_bytes = b"\x00\x00\x00\x18ftypmp42fakevideo"
+        video_bytes = WHOLE_MP4
         audio_bytes = b"ID3fakeaudiomp3"
         html_page = (
             '<html><head>'

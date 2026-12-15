@@ -33,7 +33,7 @@ class PullRefreshLayout @JvmOverloads constructor(
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = 0xFFFF7A1A.toInt()
+        color = context.getColor(R.color.accent)
         strokeWidth = dp(3)
     }
     private var pull = 0f

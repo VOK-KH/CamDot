@@ -2,7 +2,7 @@
 import os
 
 from PySide6.QtCore import Qt, QSettings, QSize
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -51,7 +53,8 @@ from app.core.sysinfo import (
     hardware_profile_summary,
     recommended_concurrency,
 )
-from app.core.theme import DEFAULT_DARK, DEFAULT_PRIMARY, THEME_STYLES, normalize_hex
+from app.core.theme import DEFAULT_DARK, DEFAULT_PRIMARY, THEME_STYLES, icon_fg, normalize_hex
+from app.gui.dialogs.files import choose_folder
 
 COOKIE_BROWSERS = (
     ("None", ""),
@@ -88,7 +91,7 @@ class PathField(QWidget):
 
     def browse(self):
         if self.mode == "directory":
-            path = QFileDialog.getExistingDirectory(self, "Choose folder", self.edit.text())
+            path = choose_folder(self, self.edit.text())
         else:
             path, _ = QFileDialog.getOpenFileName(
                 self,
@@ -139,18 +142,32 @@ class ColorField(QWidget):
         self.label.setText(self._hex)
 
 
+# One sidebar icon per page, in page order.
+PAGE_ICONS = ("settings", "download", "link", "bell", "sun", "key", "sliders")
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings: QSettings, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.setWindowTitle("Settings")
-        self.resize(520, 420)
+        self.resize(740, 500)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         self.tabs = QTabWidget()
-        layout.addWidget(self.tabs, 1)
+        self.tabs.setObjectName("settingsPages")
+        self.tabs.tabBar().hide()  # The sidebar picks the page.
+        self.nav = QListWidget()
+        self.nav.setObjectName("settingsNav")
+        self.nav.setIconSize(QSize(18, 18))
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QHBoxLayout()
+        body.setSpacing(8)
+        body.addWidget(self.nav)
+        body.addWidget(self.tabs, 1)
+        layout.addLayout(body, 1)
         self._build_general_tab()
         self._build_download_tab()
         self._build_grabber_tab()
@@ -171,17 +188,21 @@ class SettingsDialog(QDialog):
         )
         layout.addWidget(buttons)
         self.load()
-        self._fit_tab_row()
+        self._build_nav()
 
-    def _fit_tab_row(self):
-        """Size the dialog so every tab label is visible, with no scroll arrows."""
-        bar = self.tabs.tabBar()
-        bar.setUsesScrollButtons(False)
-        margins = self.layout().contentsMargins()
-        needed = bar.sizeHint().width() + margins.left() + margins.right() + 16
-        self.setMinimumWidth(max(needed, 520))
-        if self.width() < self.minimumWidth():
-            self.resize(self.minimumWidth(), max(self.height(), 420))
+    def _build_nav(self):
+        """One sidebar row per page, wide enough for the longest name."""
+        dark = self.palette().color(QPalette.ColorRole.Base).lightness() < 128
+        for index, glyph in enumerate(PAGE_ICONS):
+            item = QListWidgetItem(
+                icons.icon(glyph, icon_fg(dark)), self.tabs.tabText(index))
+            item.setSizeHint(QSize(0, 34))
+            self.nav.addItem(item)
+        widest = max(self.nav.fontMetrics().horizontalAdvance(self.nav.item(row).text())
+                     for row in range(self.nav.count()))
+        self.nav.setFixedWidth(max(150, widest + 64))
+        self.nav.currentRowChanged.connect(self.tabs.setCurrentIndex)
+        self.nav.setCurrentRow(0)
 
     def _add_tab(self, title):
         page = QWidget()
@@ -585,7 +606,7 @@ class SettingsDialog(QDialog):
         tools_form.addRow("FFmpeg executable/folder", self.ffmpeg)
         self.android_adb = PathField()
         self.android_adb.edit.setPlaceholderText(
-            "~/Library/Android/sdk/platform-tools/adb (auto-detect if empty)"
+            "auto-detect if empty"
         )
         self.android_adb.setToolTip(
             "Path to adb for Hongguo (红果) Android app diagnostics: USB device check, "

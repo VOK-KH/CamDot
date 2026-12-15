@@ -33,7 +33,7 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:textColor="#FFFFFF"
+        android:textColor="@color/text"
         android:textSize="14sp" />
 
     <TextView
@@ -43,6 +43,6 @@
         android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:textColor="#A0A0A0"
+        android:textColor="@color/muted"
         android:textSize="12sp" />
 </LinearLayout>

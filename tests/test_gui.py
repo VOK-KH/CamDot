@@ -350,7 +350,7 @@ class GuiSmoke(unittest.TestCase):
     def test_urls_fill_the_table_as_queued(self):
         self.window.set_urls(URLS)
         self.assertEqual(self.window.table.model().rowCount(), 2)
-        self.assertEqual(self.window.counter.text(), "2 ● 0")
+        self.assertEqual(self.window.counter.text(), "0/2 done")
 
     def test_link_grabber_merges_and_deduplicates_rows(self):
         self.window.add_grab_urls([URLS[0]])
@@ -459,11 +459,176 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(
             names,
             [
-                "play", "stop", "move-up", "move-down", "link",
-                "collect", "download", "clear", "settings", "globe",
+                "play", "stop", "move-top", "move-up", "move-down", "move-bottom", "plus",
+                "link", "download", "kind-video", "merge", "clear", "settings", "globe",
             ],
         )
         self.assertTrue(self.window.clip_btn.isCheckable())
+
+    def test_name_column_stays_readable_when_the_window_narrows(self):
+        window = self.window
+        window.set_urls(URLS)
+        window.show()
+        for width in (1600, 900):
+            window.resize(width, 600)
+            QApplication.processEvents()
+            self.assertGreaterEqual(window.table.columnWidth(COL_TITLE), 260, width)
+
+    def test_toolbar_greys_out_what_has_nothing_to_act_on(self):
+        window = self.window
+        buttons = (window.up_btn, window.down_btn, window.remove_btn, window.merge_btn)
+        self.assertFalse(any(button.isEnabled() for button in buttons))
+        window.set_urls(URLS)
+        window.table.selectAll()
+        self.assertTrue(window.up_btn.isEnabled())
+        self.assertTrue(window.remove_btn.isEnabled())
+        window.table.clearSelection()
+        self.assertFalse(window.up_btn.isEnabled())
+        window.clear_rows()
+        self.assertFalse(window.remove_btn.isEnabled())
+
+    def test_toolbar_and_empty_buttons_follow_a_running_job(self):
+        window = self.window
+        window.set_urls(URLS)
+        window.table.selectAll()
+        buttons = [window.top_btn, window.up_btn, window.down_btn, window.bottom_btn,
+                   window.remove_btn] + [
+            button for button, _source in window.table.empty_hint.buttons]
+        window._set_busy(True)
+        self.assertFalse(any(button.isEnabled() for button in buttons))
+        window._set_busy(False)
+        self.assertTrue(all(button.isEnabled() for button in buttons))
+
+    def test_dramabox_marks_the_open_list_and_counts_the_picked_titles(self):
+        from app.gui.dialogs.dramabox import DramaBoxDialog
+
+        dialog = DramaBoxDialog(parent=self.window)
+        dialog._load = lambda page=1: None  # no network
+        self.addCleanup(dialog.deleteLater)
+
+        def marked():
+            return [mode for mode, button in dialog.mode_btns.items() if button.isChecked()]
+
+        dialog._browse("latest")
+        dialog.mode_btns["latest"].click()  # A second click must not clear the mark.
+        self.assertEqual(marked(), ["latest"])
+        dialog.search_edit.setText("love")
+        dialog._search()
+        self.assertEqual(marked(), [])
+
+        self.assertFalse(dialog.add_btn.isEnabled())
+        dialog._on_loaded(dialog._request, {"page": 1, "pages": 1, "total": 2, "titles": [
+            {"url": url, "name": url, "tags": [], "episodes": 1, "summary": ""}
+            for url in ("a", "b")]}, "")
+        dialog.list.selectAll()
+        self.assertEqual(dialog.add_btn.text(), "Add free episodes (2)")
+        dialog.list.clearSelection()
+        self.assertEqual(dialog.add_btn.text(), "Add free episodes")
+        self.assertFalse(dialog.add_btn.isEnabled())
+
+    def test_empty_tables_offer_a_next_step(self):
+        for table in (self.window.table, self.window.grab_table):
+            labels = [button.text() for button, _source in table.empty_hint.buttons]
+            self.assertEqual(labels, ["Add New Links", "Browse DramaBox…"])
+
+    def test_picked_hongguo_dramas_go_to_the_grabber(self):
+        from app.gui.dialogs.hongguo import HongguoDialog
+
+        url = "https://hongguoduanju.com/detail?series_id=7712756416481610777"
+        window = self.window
+        window.tabs.setCurrentIndex(0)
+        with patch.object(HongguoDialog, "exec", lambda _dialog: 1), \
+                patch.object(HongguoDialog, "selected_urls", lambda _dialog: [url]), \
+                patch.object(window, "_add_links_in_background") as add:
+            window._browse_hongguo()
+        add.assert_called_once_with([url])
+        self.assertEqual(window.tabs.currentIndex(), 1)
+
+    def test_delete_lights_up_only_with_a_selected_or_checked_row(self):
+        window = self.window
+        window.set_urls(URLS)
+        self.assertFalse(window.remove_btn.isEnabled())
+        window.model.set_checked_rows([0], True)
+        QApplication.processEvents()
+        self.assertTrue(window.remove_btn.isEnabled())
+
+    def test_a_running_job_blocks_row_edits_in_the_menus_and_dramabox(self):
+        window = self.window
+        window.set_urls(URLS)
+        window._set_busy(True)
+        self.assertFalse(window.dramabox_btn.isEnabled())
+        self.assertFalse(any(action.isEnabled() for action in window.row_edit_actions))
+        window._set_busy(False)
+        self.assertTrue(all(action.isEnabled() for action in window.row_edit_actions))
+
+    def test_toolbar_tooltips_follow_a_language_change(self):
+        from app.core.i18n import apply_language
+        window = self.window
+        english = window.up_btn.toolTip()
+        apply_language("km")
+        window._refresh_locale_text()
+        self.assertNotEqual(window.up_btn.toolTip(), english)
+        apply_language("en")
+        window._refresh_locale_text()
+        self.assertEqual(window.up_btn.toolTip(), english)
+
+    def test_a_filtered_list_does_not_claim_to_be_empty(self):
+        hint = self.window.table.empty_hint
+        hint._total = lambda: 3
+        hint.sync()
+        self.assertIn("filter", hint._caption.text())
+        self.assertTrue(all(button.isHidden() for button, _source in hint.buttons))
+
+    def test_moving_rows_keeps_them_all_selected(self):
+        window = self.window
+        window.set_urls(URLS + ["https://www.facebook.com/reel/333"])
+        flags = (QItemSelectionModel.SelectionFlag.Select
+                 | QItemSelectionModel.SelectionFlag.Rows)
+        for row in (1, 2):
+            window.table.selectionModel().select(window.table.model().index(row, 0), flags)
+        window._move_selected(-1)
+        self.assertEqual(len(window.table.selectionModel().selectedRows()), 2)
+
+    def test_fit_columns_to_content_runs_and_locked_name_cannot_be_dragged(self):
+        window = self.window
+        window.set_urls(URLS)
+        window._fit_columns(window.table)
+        window._set_columns_locked(True)
+        window.show()
+        window.resize(900, 600)
+        QApplication.processEvents()
+        self.assertEqual(
+            window.table.header().sectionResizeMode(COL_TITLE), QHeaderView.ResizeMode.Fixed)
+
+    def test_bottom_bar_shows_job_buttons_only_when_they_apply(self):
+        window = self.window
+        window.set_urls(URLS)
+        buttons = (window.retry_btn, window.continue_btn, window.cancel_btn)
+        self.assertTrue(all(button.isHidden() for button in buttons))
+        window._set_busy(True)
+        self.assertFalse(window.cancel_btn.isHidden())
+        window._on_waiting_login()
+        self.assertFalse(window.continue_btn.isHidden())
+        window._set_busy(False)
+        self.assertTrue(all(button.isHidden() for button in buttons))
+
+    def test_retry_downloads_only_the_failed_items(self):
+        window = self.window
+        started = []
+        window._run = lambda worker, merge=False: started.append(worker)
+        window.set_urls(URLS + ["https://www.facebook.com/reel/333"])
+        window._on_progress(URLS[1], {"status": "failed"})
+        self.assertEqual(window.retry_btn.text(), "Retry 1 failed")
+        window.retry_btn.click()
+        self.assertEqual(started[0].urls, [URLS[1]])
+        self.assertTrue(window.retry_btn.isHidden())
+
+    def test_overview_bar_follows_how_much_is_done(self):
+        window = self.window
+        window.set_urls(URLS)
+        window._on_progress(URLS[0], {"status": "done"})
+        self.assertEqual((window.overview.bar.value(), window.overview.bar.maximum()), (1, 2))
+        self.assertEqual(window.overview.reading("Failed"), "0")
 
     def test_globe_tooltip_is_not_the_update_string(self):
         tip = self.window.sites_btn.toolTip()
@@ -519,7 +684,7 @@ class GuiSmoke(unittest.TestCase):
         ]
         self.assertEqual(
             labels,
-            ["Add New Links", "Continue login", "Cancel",
+            ["Add New Links", "Retry 0 failed", "Continue login", "Cancel",
              "Add to downloads", "Start all Downloads"],
         )
         self.assertTrue(self.window.clip_toggle.isCheckable())
@@ -536,7 +701,8 @@ class GuiSmoke(unittest.TestCase):
         self.assertIsNotNone(menu)
         self.assertEqual(
             [a.text() for a in menu.actions()],
-            ["Paste links…", "Add links from the clipboard", "Open download folder"],
+            ["Paste links…", "Add links from the clipboard", "Browse DramaBox…",
+             "Browse Hongguo…", "Open download folder"],
         )
         for action in menu.actions():
             self.assertFalse(action.icon().isNull(), action.text())
@@ -710,7 +876,7 @@ class GuiSmoke(unittest.TestCase):
         self.assertEqual(self.window.overview.reading("ETA"), "0:04")
         self.assertGreaterEqual(self.window.overview.maximumHeight(), 96)
         self.assertLessEqual(self.window.overview.maximumHeight(), 110)
-        self.assertEqual(self.window.overview.minimumHeight(), 56)
+        self.assertEqual(self.window.overview.minimumHeight(), 68)
 
     def test_overview_splitter_cannot_grow_past_max(self):
         cap = self.window.overview.maximumHeight()
@@ -1459,7 +1625,7 @@ class GuiSmoke(unittest.TestCase):
         self.window.set_urls(URLS)
         self.window._on_progress(URLS[0], {"status": "done"})
         self.window._on_progress(URLS[1], {"status": "failed"})
-        self.assertEqual(self.window.counter.text(), "2 ● 1")
+        self.assertEqual(self.window.counter.text(), "1/2 done · 1 failed")
 
     def test_new_list_shows_reel_one_at_the_top(self):
         # A leftover sort must not hide or reorder a fresh collection.
@@ -1487,7 +1653,7 @@ class GuiSmoke(unittest.TestCase):
         self.window.set_urls(URLS)
         self.window.clear_rows()
         self.assertEqual(self.window.table.model().rowCount(), 0)
-        self.assertEqual(self.window.counter.text(), "0 ● 0")
+        self.assertEqual(self.window.counter.text(), "0/0 done")
 
     def test_table_has_checkboxes_and_hides_the_url_column(self):
         self.window.set_urls(URLS)
@@ -1506,7 +1672,7 @@ class GuiSmoke(unittest.TestCase):
         self._select_table_row(self.window.table, 0)
         self.window._remove_selected()
         self.assertEqual(self.window.model.urls(), [URLS[1]])
-        self.assertEqual(self.window.counter.text(), "1 ● 0")
+        self.assertEqual(self.window.counter.text(), "0/1 done")
 
     def test_remove_asks_before_deleting_the_file(self):
         path = os.path.join(self.folder.name, "clip [111].mp4")
@@ -1683,17 +1849,71 @@ class GuiSmoke(unittest.TestCase):
         dialog.accept()
         self.assertTrue(self.window._settings.value("group_downloads", type=bool))
 
-    def test_settings_tabs_fit_on_one_row(self):
+    def test_settings_sidebar_lists_and_opens_every_page(self):
         dialog = SettingsDialog(self.window._settings, self.window)
-        dialog.show()
-        QApplication.processEvents()
-        bar = dialog.tabs.tabBar()
-        last = bar.tabRect(bar.count() - 1)
-        self.assertFalse(bar.usesScrollButtons())
-        self.assertGreater(last.width(), 0)
-        self.assertLessEqual(last.right() + 1, bar.width())
-        self.assertGreaterEqual(dialog.width(), bar.sizeHint().width())
-        dialog.close()
+        self.assertTrue(dialog.tabs.tabBar().isHidden())
+        self.assertEqual(dialog.nav.count(), dialog.tabs.count())
+        for row in range(dialog.nav.count()):
+            dialog.nav.setCurrentRow(row)
+            self.assertEqual(dialog.tabs.currentIndex(), row)
+            self.assertEqual(dialog.nav.item(row).text(), dialog.tabs.tabText(row))
+            self.assertFalse(dialog.nav.item(row).icon().isNull())
+
+    def test_search_box_filters_the_list_and_clears(self):
+        window = self.window
+        window.set_urls(URLS)
+        window.model.update_reel(URLS[0], title="Red dress")
+        window.model.update_reel(URLS[1], title="Blue sky")
+        window.search_edit.setText("blue")
+        window._apply_filter()
+        self.assertEqual(window.table.model().rowCount(), 1)
+        # The row on screen, and what it maps back to, must be the one that matched.
+        shown = window.table.model().index(0, COL_TITLE)
+        self.assertEqual(shown.data(), "Blue sky")
+        window.table.selectAll()
+        self.assertEqual([reel.url for reel in window._selected_reels()], [URLS[1]])
+        window.search_field.setCurrentIndex(window.search_field.findData("uploader"))
+        self.assertEqual(window.table.model().rowCount(), 0)
+        window.search_edit.clear()
+        window._apply_filter()
+        self.assertEqual(window.table.model().rowCount(), 2)
+
+    def test_move_to_top_and_bottom_keep_order_and_selection(self):
+        window = self.window
+        urls = [f"https://www.facebook.com/reel/{n}" for n in range(101, 106)]
+        window.set_urls(urls)
+        flags = (QItemSelectionModel.SelectionFlag.Select
+                 | QItemSelectionModel.SelectionFlag.Rows)
+        for row in (2, 4):
+            window.table.selectionModel().select(window.table.model().index(row, 0), flags)
+        window.top_btn.click()
+        self.assertEqual(window.model.urls(), [urls[n] for n in (2, 4, 0, 1, 3)])
+        self.assertEqual(len(window.table.selectionModel().selectedRows()), 2)
+        window.bottom_btn.click()
+        self.assertEqual(window.model.urls(), [urls[n] for n in (0, 1, 3, 2, 4)])
+
+    def test_views_headings_switch_everything_below(self):
+        window = self.window
+        window.set_urls(URLS)
+        window._refresh_views()
+        views = window.views
+        self.assertEqual(views.kinds_all.checkState(), Qt.CheckState.PartiallyChecked)
+        views.kinds_all.click()
+        self.assertEqual(len(views.checked_kinds()), 4)
+        self.assertEqual(views.kinds_all.checkState(), Qt.CheckState.Checked)
+        views.hosts_all.click()
+        self.assertEqual(window.table.model().rowCount(), 0)
+        self.assertEqual(views.hosts_all.checkState(), Qt.CheckState.Unchecked)
+        views.hosts_all.click()
+        self.assertEqual(window.table.model().rowCount(), len(URLS))
+
+    def test_subfolder_choice_in_the_folder_chooser_is_saved(self):
+        window = self.window
+        window._set_item_subfolders(True)
+        self.assertTrue(window._settings.value("group_downloads", False, bool))
+        window.views.set_folder_group(True)
+        window._set_item_subfolders(False)
+        self.assertFalse(window._item_subfolders())
 
     def test_settings_tabs_split_download_grabber_and_privacy(self):
         dialog = SettingsDialog(self.window._settings, self.window)

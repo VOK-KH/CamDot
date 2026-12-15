@@ -13,25 +13,58 @@
         android:layout_height="match_parent"
         app:resize_mode="fit"
         app:show_buffering="when_playing"
+        app:show_next_button="false"
+        app:show_previous_button="false"
         app:use_controller="true" />
 
-    <ImageButton
-        android:id="@+id/btnPlayerBack"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_margin="8dp"
-        android:background="@drawable/bg_back_scrim"
-        android:contentDescription="@string/back"
-        android:src="@drawable/ic_back" />
+    <LinearLayout
+        android:id="@+id/playerTop"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp">
+
+        <ImageButton
+            android:id="@+id/btnPlayerBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_back_scrim"
+            android:contentDescription="@string/back"
+            android:src="@drawable/ic_back" />
+
+        <TextView
+            android:id="@+id/playerTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:shadowColor="#000000"
+            android:shadowRadius="6"
+            android:textColor="@color/text"
+            android:textSize="15sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnNext"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/next_episode" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/playerStatus"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:layout_marginBottom="104dp"
+        android:gravity="center"
         android:background="#99000000"
         android:padding="16dp"
-        android:textColor="#FFFFFF"
+        android:textColor="@color/text"
         android:textSize="14sp"
         android:visibility="gone" />
 </FrameLayout>

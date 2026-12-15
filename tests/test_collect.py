@@ -505,6 +505,64 @@ class CollectEntries(unittest.TestCase):
         self.assertTrue(seen)
         self.assertEqual(seen[0], f"tiktokuser:{SEC_UID}")
 
+    def test_profile_link_is_used_when_the_creator_id_gives_nothing(self):
+        seen = []
+
+        class ShortIdYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                seen.append(url)
+                if url.startswith("tiktokuser:"):
+                    return None
+                return {"_type": "playlist", "entries": [{
+                    "id": "1", "ie_key": "TikTok", "title": "one", "uploader": "old",
+                    "url": "https://www.tiktok.com/@old/video/1",
+                }]}
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache = os.path.join(folder, "tt.json")
+            remember_tiktok_user("old", SEC_UID, cache)
+            _, entries = collect_entries(
+                "tt", "https://www.tiktok.com/@old", output_root=folder,
+                ydl_cls=ShortIdYDL, log=lambda *_: None, cache_path=cache,
+            )
+        self.assertEqual(seen, [f"tiktokuser:{SEC_UID}", "https://www.tiktok.com/@old"])
+        self.assertEqual(len(entries), 1)
+
+    def test_blocked_post_says_why(self):
+        class BlockedYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                self.opts["logger"].error(
+                    "ERROR: [TikTok] 67: Your IP address is blocked from accessing this post")
+                return None
+
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError) as caught:
+                collect_entries(
+                    "tt", "https://www.tiktok.com/@who/video/67", output_root=folder,
+                    ydl_cls=BlockedYDL, log=lambda *_: None,
+                    cache_path=os.path.join(folder, "tt.json"),
+                )
+        self.assertEqual(
+            str(caught.exception), "Your IP address is blocked from accessing this post")
+
     def test_blocked_profile_explains_how_to_recover(self):
         class BlockedYDL:
             def __init__(self, opts):
@@ -1412,19 +1470,6 @@ class TikTokProfilePage(unittest.TestCase):
 
 
 class HongguoHelpers(unittest.TestCase):
-    def test_access_note_when_series_has_more_episodes_than_listed(self):
-        from app.core.web_media import _hongguo_access_note
-
-        note = _hongguo_access_note({
-            "episode_cnt": 48,
-            "accessible_episode_cnt": 5,
-            "episode_right_text": "全48集",
-            "vid_list": ["a", "b", "c", "d", "e"],
-        })
-        self.assertIn("5", note)
-        self.assertIn("48", note)
-        self.assertIn("Cookies", note)
-
     def test_log_episode_gap_when_total_exceeds_listed(self):
         from app.core.web_media import hongguo_log_episode_gap
 

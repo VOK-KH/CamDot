@@ -2,6 +2,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
 
+from app.core.icons import icon_dir
+
 # The app ships dark; the toggle and Settings only override it.
 DEFAULT_DARK = True
 DEFAULT_PRIMARY = "#1877f2"
@@ -604,11 +606,55 @@ QWidget#actionBar QToolButton[pill="true"]::menu-button:hover { background: #dfe
 """
 
 
+def _extras(text, hint, button, border, hover, off):
+    """Empty-screen actions and toggled dialog buttons."""
+    return f"""
+QLabel#emptyTableDetail {{ color: {hint}; font-size: 12px; }}
+QWidget#emptyTable QPushButton {{
+    background: {button}; color: {text}; border: 1px solid {border};
+    border-radius: 4px; padding: 5px 14px;
+}}
+QWidget#emptyTable QPushButton:hover {{ background: {hover}; border-color: #1877f2; }}
+QWidget#emptyTable QPushButton:disabled {{ color: {off}; }}
+QComboBox::down-arrow {{ image: url("__ICONS__/combo-arrow.svg"); width: 10px; height: 10px; }}
+QWidget#searchBox QLineEdit, QWidget#searchBox QComboBox {{
+    min-height: 16px; padding: 1px 5px; font-size: 11px;
+}}
+QCheckBox#viewsHeading {{
+    color: {text}; font-size: 11px; font-weight: 700; spacing: 6px;
+}}
+QListWidget#settingsNav {{
+    background: {button}; border: 1px solid {border}; border-radius: 4px;
+    outline: 0; padding: 4px;
+}}
+QListWidget#settingsNav::item {{
+    color: {text}; border-left: 3px solid transparent; padding-left: 8px;
+}}
+QListWidget#settingsNav::item:hover {{ background: {hover}; }}
+QListWidget#settingsNav::item:selected {{
+    background: __ACCENT_WASH__; color: {text}; border-left: 3px solid #1877f2;
+}}
+QProgressBar#overviewBar {{ background: {border}; border: 0; border-radius: 2px; }}
+QProgressBar#overviewBar::chunk {{ background: #1877f2; border-radius: 2px; }}
+QWidget#actionBar QToolButton#optionsBtn::menu-indicator {{ image: none; width: 0; }}
+QDialog QPushButton:checked {{
+    background: __ACCENT_WASH__; color: {text}; border: 1px solid #1877f2;
+    border-radius: 3px; padding: 3px 10px;
+}}
+"""
+
+
+EXTRAS_DARK = _extras("#e7ecf3", "#8c98a8", "#1a2230", "#2b3a4d", "#243044", "#5d6978")
+EXTRAS_LIGHT = _extras("#1c1e21", "#6b7078", "#ffffff", "#c4c8ce", "#e9ebee", "#9aa0a6")
+
+
 def stylesheet(dark, primary=None):
     """Window chrome plus action-bar pills; `#1877f2` is swapped for `primary`."""
     accent = set_primary(primary)
     css = (DARK if dark else LIGHT) + (ACTION_BAR_DARK if dark else ACTION_BAR_LIGHT)
+    css += EXTRAS_DARK if dark else EXTRAS_LIGHT
     return (
         css.replace("__ACCENT_WASH__", accent_rgba(accent))
+        .replace("__ICONS__", icon_dir().replace("\\", "/"))
         .replace("#1877f2", accent)
     )

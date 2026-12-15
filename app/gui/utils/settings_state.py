@@ -242,9 +242,7 @@ class SettingsStateMixin:
         return path
 
     def _open_logs_folder(self):
-        folder = logs_dir()
-        os.makedirs(folder, exist_ok=True)
-        _win_mod().QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        self._open_folder_path(logs_dir())
 
     def _close_log(self):
         self.log_dock.hide()
@@ -508,6 +506,8 @@ class SettingsStateMixin:
         self._save_settings()
         if getattr(self, "tray", None):
             self.tray.hide_icon()
+        if self._merge_job is not None:
+            self._merge_job.stop(wait=5)  # Stops FFmpeg and removes its temporary files.
         if self._worker:
             self._worker.request_stop()
         if self._thread and self._thread.isRunning():

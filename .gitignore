@@ -10,4 +10,5 @@ build/
 *.egg-info/
 .build/
 xcuserdata/
-.tools/
+.tools/.cursor/job.json.lock
+.cursor/job.json.tmp

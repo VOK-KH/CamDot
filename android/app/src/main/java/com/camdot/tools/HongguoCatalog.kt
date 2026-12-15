@@ -1,24 +1,20 @@
 package com.camdot.tools
 
+import com.camdot.tools.engine.Found
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.concurrent.Executors
-import kotlin.random.Random
 
 /**
  * Hongguo (红果 / hongguoduanju) search, episode list, and play URL.
- * The website search is used to find a series. The episode list prefers the
- * signed app catalogue (`video_detail/v1/`) and falls back to the detail page.
+ * Everything comes from the public website, so only the episodes it offers are shown.
  */
 class HongguoCatalog {
     private val io = Executors.newSingleThreadExecutor()
-    private var deviceId: String? = null
-    private var installId: String? = null
 
     fun lookup(text: String, categoryId: String = "all", onDone: (Lookup) -> Unit) {
         io.execute {
@@ -43,10 +39,10 @@ class HongguoCatalog {
 
     fun playUrl(seriesId: String, vid: String, onDone: (String?) -> Unit) {
         io.execute {
-            val url = runCatching { resolvePlayUrl(seriesId, vid) }.getOrNull()
+            val url = runCatching { playUrlNow(seriesId, vid) }.getOrNull()
                 ?: runCatching {
                     Thread.sleep(400)
-                    resolvePlayUrl(seriesId, vid)
+                    playUrlNow(seriesId, vid)
                 }.getOrNull()
             main { onDone(url?.takeIf { it.startsWith("http") }) }
         }
@@ -154,23 +150,16 @@ class HongguoCatalog {
 
     fun loadSeries(seriesId: String): SeriesInfo {
         val page = loadPlayer(seriesId) ?: loadPage(seriesId)
-        val appEpisodes = fetchAppEpisodes(seriesId)
-        val episodes = when {
-            appEpisodes.size > page.episodes.size -> appEpisodes
-            page.episodes.isNotEmpty() -> page.episodes
-            else -> appEpisodes
-        }
         val source = when {
-            appEpisodes.size > page.episodes.size -> "app"
-            page.episodes.isNotEmpty() && page.total > page.episodes.size -> "web-short"
-            page.episodes.isNotEmpty() -> "web"
-            else -> "none"
+            page.episodes.isEmpty() -> "none"
+            page.total > page.episodes.size -> "web-short"
+            else -> "web"
         }
         return SeriesInfo(
             id = seriesId,
             title = page.title.ifBlank { seriesId },
-            total = maxOf(page.total, episodes.size),
-            episodes = episodes,
+            total = maxOf(page.total, page.episodes.size),
+            episodes = page.episodes,
             source = source,
             intro = page.intro,
             cover = page.cover,
@@ -283,27 +272,8 @@ class HongguoCatalog {
         return SeriesInfo(seriesId, title, total, episodes, "web", intro, cover)
     }
 
-    private fun fetchAppEpisodes(seriesId: String): List<Episode> {
-        val body = """{"series_id":"$seriesId"}""".toByteArray()
-        for (host in API_HOSTS) {
-            val root = postSigned(host, "/novel/player/video_detail/v1/", body) ?: continue
-            val data = root.optJSONObject("data") ?: continue
-            val videoData = data.optJSONObject("video_data") ?: continue
-            val list = videoData.optJSONArray("video_list") ?: continue
-            val episodes = mutableListOf<Episode>()
-            for (i in 0 until list.length()) {
-                val item = list.optJSONObject(i) ?: continue
-                val vid = item.optString("vid").ifBlank { item.optString("video_id") }.trim()
-                if (vid.isEmpty()) continue
-                val index = item.optInt("vid_index", episodes.size + 1)
-                episodes += Episode(index, vid, item.optString("title"))
-            }
-            if (episodes.isNotEmpty()) return episodes.sortedBy { it.index }
-        }
-        return emptyList()
-    }
-
-    private fun resolvePlayUrl(seriesId: String, vid: String): String {
+    /** The site's file link for one episode, or blank when it offers none. Slow: not for the UI thread. */
+    fun playUrlNow(seriesId: String, vid: String): String {
         val payload = """{"item_id":"$vid"}""".toByteArray()
         val play = postJson(
             "$WEB/api/video/protected/fallback-play-info",
@@ -320,7 +290,7 @@ class HongguoCatalog {
         val fromPage = unescape(scraped)
         if (fromPage.startsWith("http")) return fromPage
         publicMp4(vid)?.let { return it }
-        return unencryptedAppUrl(vid)
+        return ""
     }
 
     private fun firstPlayUrl(play: JSONObject?): String {
@@ -365,40 +335,6 @@ class HongguoCatalog {
             if (ok) return true
         }
         return false
-    }
-
-    /** Public app catalogue URL only. Encrypted entries are left untouched. */
-    private fun unencryptedAppUrl(vid: String): String {
-        val body = """{"video_id":"$vid","content_type":1,"biz_param":{"need_all_video_definition":true,"video_platform":3}}""".toByteArray()
-        var bestUrl = ""
-        var bestScore = -1
-        for (host in API_HOSTS) {
-            val root = postSigned(host, "/novel/player/video_model/v1/", body) ?: continue
-            val data = root.optJSONObject("data") ?: continue
-            val model = data.optJSONObject("video_model")
-                ?: parseJson(data.optString("video_model"))
-                ?: continue
-            val list = model.optJSONArray("video_list") ?: continue
-            for (i in 0 until list.length()) {
-                val entry = list.optJSONObject(i) ?: continue
-                val enc = entry.optJSONObject("encrypt_info")
-                if (!enc?.optString("spade_a").isNullOrBlank()) continue
-                val meta = entry.optJSONObject("video_meta")
-                if (meta?.optString("codec_type").equals("bytevc2", ignoreCase = true)) continue
-                val main = unescape(entry.optString("main_url"))
-                if (!main.startsWith("http")) continue
-                val definition = meta?.optString("definition").orEmpty()
-                val height = Regex("""(\d+)""").find(definition)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                val score = height * 1_000_000 +
-                    (meta?.optInt("vwidth") ?: 0) * (meta?.optInt("vheight") ?: 0)
-                if (score > bestScore) {
-                    bestScore = score
-                    bestUrl = main
-                }
-            }
-            if (bestUrl.isNotEmpty()) return bestUrl
-        }
-        return ""
     }
 
     private fun parseHits(array: JSONArray?): List<SeriesHit> {
@@ -452,92 +388,6 @@ class HongguoCatalog {
             )
         }
         return hits
-    }
-
-    private fun postSigned(host: String, path: String, body: ByteArray): JSONObject? {
-        val ticket = System.currentTimeMillis()
-        val query = commonQuery(fresh = false, ticket = ticket)
-        val headers = linkedMapOf(
-            "User-Agent" to APP_UA,
-            "Accept" to "application/json",
-            "Content-Type" to "application/json; charset=utf-8",
-            "X-XS-From-Web" to "0",
-            "Sdk-Version" to "2",
-        )
-        sign(query, body, ticket / 1000.0).forEach { (key, value) -> headers[key] = value }
-        return postJson(host.trimEnd('/') + path + "?" + query, body, headers)
-    }
-
-    private fun commonQuery(fresh: Boolean, ticket: Long): String {
-        if (fresh || deviceId == null || installId == null) {
-            deviceId = newDeviceId()
-            installId = newDeviceId()
-        }
-        val pairs = listOf(
-            "aid" to "8662",
-            "app_name" to "novelread",
-            "version_code" to "73532",
-            "version_name" to "7.3.5.32",
-            "manifest_version_code" to "73532",
-            "update_version_code" to "73532",
-            "channel" to "update_64",
-            "device_platform" to "android",
-            "os" to "android",
-            "ssmix" to "a",
-            "device_type" to "25053RT47C",
-            "device_brand" to "Redmi",
-            "language" to "zh",
-            "os_api" to "36",
-            "os_version" to "16",
-            "resolution" to "1280*2772",
-            "dpi" to "520",
-            "ac" to "wifi",
-            "device_id" to deviceId!!,
-            "iid" to installId!!,
-            "_rticket" to ticket.toString(),
-        )
-        return pairs.joinToString("&") { (key, value) ->
-            "$key=${URLEncoder.encode(value, "UTF-8")}"
-        }
-    }
-
-    private fun sign(query: String, body: ByteArray, nowSeconds: Double): Map<String, String> {
-        val ts = nowSeconds.toLong()
-        val payload = ByteArray(20)
-        md5(query.toByteArray()).copyInto(payload, 0, 0, 4)
-        val stub = if (body.isNotEmpty()) {
-            val digest = md5(body)
-            digest.copyInto(payload, 4, 0, 4)
-            digest.joinToString("") { "%02X".format(it.toInt() and 0xFF) }
-        } else {
-            null
-        }
-        byteArrayOf(0, 6, 11, 28).copyInto(payload, 12)
-        payload[16] = ((ts ushr 24) and 0xFF).toByte()
-        payload[17] = ((ts ushr 16) and 0xFF).toByte()
-        payload[18] = ((ts ushr 8) and 0xFF).toByte()
-        payload[19] = (ts and 0xFF).toByte()
-        val key = intArrayOf(
-            0x44, 0xB9, 0xB9, 0xD9, 0xA4, 0xAE, 0xF9, 0xFC, 0xA4, 0x93,
-            0xAA, 0x75, 0x7C, 0xA3, 0xC2, 0xC4, 0xA4, 0x96, 0x93, 0x8F,
-        )
-        for (i in payload.indices) {
-            payload[i] = ((payload[i].toInt() and 0xFF) xor key[i]).toByte()
-        }
-        for (i in payload.indices) {
-            val current = payload[i].toInt() and 0xFF
-            val next = payload[(i + 1) % payload.size].toInt() and 0xFF
-            payload[i] = (rev8(rotl8(current, 4) xor next) xor 0xFF xor payload.size).toByte()
-        }
-        val prefix = byteArrayOf(0x84.toByte(), 0x04, 0x40, 0x1C, 0, 0)
-        val gorgon = (prefix + payload).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
-        val out = linkedMapOf(
-            "X-Khronos" to ts.toString(),
-            "X-Gorgon" to gorgon,
-            "X-SS-Req-Ticket" to (nowSeconds * 1000).toLong().toString(),
-        )
-        if (stub != null) out["X-SS-STUB"] = stub
-        return out
     }
 
     private fun getJson(url: String): JSONObject? = parseJson(getText(url))
@@ -666,24 +516,6 @@ class HongguoCatalog {
     private fun unescape(value: String): String =
         value.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/")
 
-    private fun md5(bytes: ByteArray): ByteArray =
-        MessageDigest.getInstance("MD5").digest(bytes)
-
-    private fun rotl8(b: Int, n: Int): Int = ((b shl n) or (b ushr (8 - n))) and 0xFF
-
-    private fun rev8(b: Int): Int {
-        var value = b and 0xFF
-        var out = 0
-        repeat(8) {
-            out = (out shl 1) or (value and 1)
-            value = value ushr 1
-        }
-        return out
-    }
-
-    private fun newDeviceId(): String =
-        (1_000_000_000_000_000_000L + Random.nextLong(8_000_000_000_000_000_000L)).toString()
-
     private fun main(block: () -> Unit) {
         android.os.Handler(android.os.Looper.getMainLooper()).post(block)
     }
@@ -708,7 +540,15 @@ class HongguoCatalog {
         val source: String,
         val intro: String = "",
         val cover: String = "",
-    )
+    ) {
+        /** The next listed episode, if there is one. */
+        fun after(episode: Episode): Episode? = episodes.firstOrNull { it.index > episode.index }
+
+        /** Every listed episode, as links the download list understands. */
+        fun found(): List<Found> = episodes.map {
+            Found(url = "$WEB/player/$id/${it.vid}", title = "$title E${it.index}", uploader = title, thumb = cover)
+        }
+    }
 
     data class DiscoverBoard(val guesses: List<SeriesHit>, val hot: List<SeriesHit>)
 
@@ -721,21 +561,22 @@ class HongguoCatalog {
 
     companion object {
         private const val WEB = "https://hongguoduanju.com"
-        private val API_HOSTS = listOf(
-            "https://api5-normal-sinfonlineb.fqnovel.com",
-            "https://api5-normal-lf.fqnovel.com",
-            "https://reading.snssdk.com",
-        )
         private const val WEB_UA =
             "Mozilla/5.0 (Linux; Android 12; SM-N976N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-        private const val APP_UA =
-            "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
         private val MAIN_URL = Regex(""""main_url"\s*:\s*"([^"]+)"""")
         private val SERIES_ID = Regex("""series_id=(\d{8,})""", RegexOption.IGNORE_CASE)
         private val PLAYER = Regex("""/player/(\d{8,})""")
 
+        private val HOSTS = listOf("hongguoduanju.com", "novelquickapp.com")
+        private val EPISODE = Regex("""^https://hongguoduanju\.com/player/(\d{8,})/([\w-]+)""")
+
+        /** (series id, episode id) of an episode link made by [SeriesInfo.found]. */
+        fun episodeOf(url: String): Pair<String, String>? =
+            EPISODE.find(url)?.let { it.groupValues[1] to it.groupValues[2] }
+
         fun seriesIdOf(text: String): String? {
             val raw = text.trim()
+            if ("://" in raw && HOSTS.none { it in raw }) return null
             if (raw.length >= 8 && raw.all { it.isDigit() }) return raw
             SERIES_ID.find(raw)?.let { return it.groupValues[1] }
             PLAYER.find(raw)?.let { return it.groupValues[1] }

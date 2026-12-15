@@ -40,14 +40,19 @@ def resolve_adb(explicit="") -> str:
     ):
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
-    if sdk:
-        bundled = os.path.join(sdk, "platform-tools", "adb")
-        if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
-            return bundled
-    default_mac = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
-    if os.path.isfile(default_mac) and os.access(default_mac, os.X_OK):
-        return default_mac
+    name = "adb.exe" if os.name == "nt" else "adb"
+    local = os.environ.get("LOCALAPPDATA", "")
+    # The SDK named by the environment, then where Android Studio installs it.
+    for sdk in (
+        os.environ.get("ANDROID_HOME", ""),
+        os.environ.get("ANDROID_SDK_ROOT", ""),
+        os.path.join(local, "Android", "Sdk") if local else "",
+        os.path.expanduser("~/Library/Android/sdk"),
+        os.path.expanduser("~/Android/Sdk"),
+    ):
+        candidate = os.path.join(sdk, "platform-tools", name) if sdk else ""
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
     return shutil.which("adb") or ""
 
 

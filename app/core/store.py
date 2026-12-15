@@ -2,7 +2,7 @@
 import json
 import os
 
-from app.core.download import post_label, reel_id
+from app.core.download import matches_id as _matches_id, post_label, reel_id
 from app.core.runtime import channel_state_dir
 from app.core.web_media import apply_caption_filename, mp4_video_info, resolution_label
 
@@ -64,10 +64,6 @@ def read_archive_ids(path):
             elif parts:
                 ids.add(parts[0])
     return ids
-
-
-def _matches_id(name, rid):
-    return f"[{rid}]" in name or name.startswith(f"{rid}.") or name.startswith(f"{rid} ")
 
 
 def _find_in_dir(folder, rid, partial=False, dir_cache=None):

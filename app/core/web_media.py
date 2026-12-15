@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 from app.core.jobs import StopRequested, check_stop
 from app.core.runtime import resolve_ffmpeg
@@ -111,8 +111,23 @@ def _origin_headers(url, extra=None):
     if origin:
         headers["Referer"] = origin + "/"
     if extra:
-        headers.update(extra)
+        for key, value in extra.items():
+            if isinstance(value, str):
+                try:
+                    value.encode("latin-1")
+                except UnicodeEncodeError:
+                    value = quote(value, safe=":/%?#[]@!$&'()*+,;=%")
+            headers[key] = value
     return headers
+
+
+def _referer_for(media_url, page_url):
+    """Send the page origin when the file lives on another host."""
+    page = urlparse(page_url or "")
+    media = urlparse(media_url or "")
+    if page.scheme and page.netloc and media.netloc and page.netloc != media.netloc:
+        return f"{page.scheme}://{page.netloc}/"
+    return page_url or ""
 
 
 def _urllib_is_mocked():
@@ -405,6 +420,46 @@ def resolution_label(width=0, height=0, filepath=""):
     if res and ext:
         return f"{res} {ext}"
     return res
+
+
+_VIDEO_BOX_EXTS = (".mp4", ".m4v", ".mov", ".m4a")
+
+
+class MediaError(Exception):
+    """A downloaded file failed its check."""
+
+
+def video_file_is_whole(path):
+    """False for an empty file, or an MP4/MOV that is cut off or has no index."""
+    try:
+        size = os.path.getsize(path)
+        if not size:
+            return False
+        name = path.removesuffix(".part").lower()
+        if not name.endswith(_VIDEO_BOX_EXTS):
+            return True
+        with open(path, "rb") as handle:
+            head = handle.read(4)
+            if head == b"\x1aE\xdf\xa3" or head[:1] == b"G":
+                return True
+            pos, has_index = 0, False
+            while pos + 8 <= size:
+                handle.seek(pos)
+                box_size, box_type = struct.unpack(">I4s", handle.read(8))
+                if box_size == 1:
+                    ext_size = handle.read(8)
+                    if len(ext_size) < 8:
+                        return False
+                    box_size = struct.unpack(">Q", ext_size)[0]
+                elif box_size == 0:
+                    box_size = size - pos
+                if box_size < 8 or pos + box_size > size:
+                    return False
+                has_index = has_index or box_type == b"moov"
+                pos += box_size
+            return has_index
+    except (OSError, struct.error):
+        return False
 
 
 def mp4_video_info(path):
@@ -3363,7 +3418,7 @@ def _save_checked_media(
             try:
                 blob = fetch_bytes(
                     candidate,
-                    referer=page_url,
+                    referer=_referer_for(candidate, page_url),
                     opener=opener,
                     on_chunk=on_chunk,
                 )

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 9 and older: finished files live in shared folders. -->
+<paths>
+    <external-path name="movies" path="Movies/CamDot/" />
+    <external-path name="music" path="Music/CamDot/" />
+    <external-path name="pictures" path="Pictures/CamDot/" />
+</paths>

@@ -55,7 +55,9 @@ DEFAULT_WORKERS, DEFAULT_FRAGMENTS = recommended_concurrency()
 
 # Bilibili (and others) split video and audio; `best` is video-only there and fails.
 # Bilibili and others may lack a merge pair; `/best` is the last resort.
-FORMAT_SELECTOR = "bv*+ba/b/best"
+# Some sites list their preview pictures as formats; those come last, for picture posts.
+_NOT_A_PICTURE = "[ext!=jpg][ext!=png][ext!=webp]"
+FORMAT_SELECTOR = f"bv*{_NOT_A_PICTURE}+ba/b{_NOT_A_PICTURE}/bv*+ba/b/best"
 # Twitter image tweets have no video+audio pair; keep merge first, then fall back.
 TWITTER_FORMAT_SELECTOR = FORMAT_SELECTOR
 PINTEREST_FORMAT_SELECTOR = TWITTER_FORMAT_SELECTOR
@@ -103,17 +105,14 @@ _VIDEO_QUALITY_HEIGHTS = {
 }
 
 
-def format_selector_for_quality(video_quality="", platform=""):
-    """Return the yt-dlp -f selector for the chosen quality preset."""
-    height = _VIDEO_QUALITY_HEIGHTS.get((video_quality or "").strip().lower())
-    if height:
-        return (
-            f"bv*[height<={height}]+ba/b[height<={height}]/"
-            f"{TWITTER_FORMAT_SELECTOR if platform in ('twitter', 'pinterest') else FORMAT_SELECTOR}"
-        )
-    if platform in ("twitter", "pinterest"):
-        return TWITTER_FORMAT_SELECTOR
-    return FORMAT_SELECTOR
+def format_sort_for_quality(video_quality=""):
+    """Return the yt-dlp -S order for the chosen quality preset, "" for best.
+
+    ``res`` is the short side of the picture, so 1080p is 1080x1920 for a tall video.
+    A limit on ``height`` would cut those down to about 576p.
+    """
+    size = _VIDEO_QUALITY_HEIGHTS.get((video_quality or "").strip().lower())
+    return f"res:{size}" if size else ""
 
 # Machine-readable progress, so the UI never has to parse yt-dlp's console output.
 PROGRESS_PREFIX = "@@P"
@@ -640,6 +639,21 @@ def relocate_artifacts(source_dir, media_kinds=None):
     return found
 
 
+def matches_id(name, rid):
+    """True when a saved file's name carries this item's id."""
+    return f"[{rid}]" in name or name.startswith(f"{rid}.") or name.startswith(f"{rid} ")
+
+
+def _report_saved_file(url, files, on_progress):
+    """Tell the row which file is its own; episodes of one series share a folder."""
+    rid = reel_id(url)
+    own = [path for path in files if matches_id(os.path.basename(path), rid)]
+    if not own and len(files) == 1:
+        own = files
+    if own:
+        on_progress(url, {"filepath": own[0]})
+
+
 def _number(value):
     if value in (None, "", "NA", "None", "none"):
         return None
@@ -892,6 +906,10 @@ def _twitter_media_fallback(
             break
     if not media:
         return False
+    if "image" not in kinds and all(kind == "photo" for kind, _media_url in media):
+        if log:
+            log(f"[{status_id}] this post has only pictures; turn on Image in Views to save them.")
+        return False
 
     saved = []
     for index, (kind, media_url) in enumerate(media, start=1):
@@ -1095,7 +1113,12 @@ def _yt_dlp_args(
         name = "EP%(episode_number)02d_ %(series,title).60B [%(id)s].%(ext)s"
     elif (platform in MOVIE_DRAMA_PLATFORMS or platform in ("bilibili", "bilitv")) and name == OUTPUT_TEMPLATE:
         name = "%(title,id).80B [%(id)s].%(ext)s"
-    fmt = format_selector_for_quality(video_quality, platform)
+    fmt = TWITTER_FORMAT_SELECTOR if platform in ("twitter", "pinterest") else FORMAT_SELECTOR
+    format_sort = format_sort_for_quality(video_quality)
+    if format_sort:
+        # A file of unknown size can be the huge original, so known sizes go first.
+        known = f"{_NOT_A_PICTURE}[height>0]"
+        fmt = f"bv*{known}+ba/b{known}/{fmt}"
     cookies_browser = (cookies_browser or "").strip()
     cookies_file = (cookies_file or "").strip()
     kinds = normalize_media_kinds(media_kinds)
@@ -1124,8 +1147,13 @@ def _yt_dlp_args(
         "--print", f"video:{INFO_TEMPLATE}",
         "--print", f"after_move:{FILE_TEMPLATE}",
         "--trim-filenames", "120",
-        "--output", os.path.join(output_dir, name),
+        # The folder goes in --paths: --trim-filenames counts everything in --output, and a
+        # long folder there cuts the name short and drops the file outside its own folder.
+        "--paths", f"home:{output_dir}",
+        "--output", name,
     ]
+    if format_sort:
+        args.extend(("-S", format_sort))
     if sys.platform == "win32":
         args.append("--windows-filenames")
     if ffmpeg_location:
@@ -1305,8 +1333,7 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
@@ -1340,6 +1367,7 @@ def _download_one(
     )
     group.add(process)
     hinted = False
+    landed = []
     try:
         for raw in iter(process.stdout.readline, b""):
             check_stop(should_stop)
@@ -1356,6 +1384,7 @@ def _download_one(
                 continue
             saved = parse_file_line(line)
             if saved:
+                landed.append(saved.get("filepath") or "")
                 on_progress(url, saved)
                 continue
             log(f"[{reel_id(url)}] {line}")
@@ -1401,8 +1430,7 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
@@ -1421,8 +1449,7 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
@@ -1430,6 +1457,7 @@ def _download_one(
             raise
     _NATIVE_YTDLP_VIDEO_PLATFORMS = {
         "youtube", "bilibili", "bilitv", "wetv", "iqiyi", "tiktok", "douyin",
+        "twitter",  # Its page also carries videos from other posts.
     }
     if (code != 0 or not _has_downloaded_media(dest_dir)) and platform not in _NATIVE_YTDLP_VIDEO_PLATFORMS:
         try:
@@ -1450,15 +1478,19 @@ def _download_one(
                 organize_media_into_kinds(dest_dir, kinds, kind_folders)
                 relocate_sidecars(dest_dir, kinds, channel, reel_id(url))
                 relocated = relocate_artifacts(dest_dir, kinds)
-                if relocated:
-                    on_progress(url, {"filepath": relocated[0]})
+                _report_saved_file(url, relocated, on_progress)
                 on_progress(url, {"status": "done", "code": 0})
                 return 0
         except StopRequested:
             on_progress(url, {"status": "cancelled"})
             raise
-    if relocated:
-        on_progress(url, {"filepath": relocated[0]})
+    if code == 0 and landed and not relocated and "image" not in kinds and all(
+        _kind_for_name(path) == "image" for path in landed
+    ):
+        # yt-dlp is content with a picture; a video was asked for and none was saved.
+        log(f"[{reel_id(url)}] this post has only pictures; turn on Image in Views to save them.")
+        code = 1
+    _report_saved_file(url, relocated, on_progress)
     on_progress(url, {"status": "done" if code == 0 else "failed", "code": code})
     return code
 

@@ -82,6 +82,7 @@ from app.gui.constants import (
     GRAB_SYNC_MS,
     HIDDEN_BY_DEFAULT,
     PINNED_COLUMNS,
+    SEARCH_FIELDS,
     STATS_INTERVAL_MS,
     TAB_DOWNLOAD,
     TAB_GRABBER,
@@ -175,6 +176,8 @@ class WindowChromeMixin:
         self.tabs.setObjectName("workTabs")
         self.tabs.addTab(self._build_download_page(), tr("Download"))
         self.tabs.addTab(self._build_grabber_page(), tr("Grabber"))
+        self.tabs.setIconSize(QSize(15, 15))
+        self.tabs.setCornerWidget(self._build_search(), Qt.Corner.TopRightCorner)
         self.tabs.currentChanged.connect(self._on_page_changed)
         self.views = ViewsPanel(self)
         self.views.filter_changed.connect(self._persist_views_kinds)
@@ -190,6 +193,35 @@ class WindowChromeMixin:
         split.setSizes([940, 200])
         self.work_split = split
         return split
+
+    def _build_search(self):
+        """Find rows by name, host or link; it filters both tabs as you type."""
+        box = QWidget()
+        box.setObjectName("searchBox")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 3, 6, 3)
+        row.setSpacing(4)
+        self.search_field = QComboBox()
+        for key, label in SEARCH_FIELDS:
+            self.search_field.addItem(tr(label), key)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText(tr("Search…"))
+        self.search_edit.setToolTip(tr("Search the list… (Ctrl+F)"))
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setFixedWidth(160)
+        row.addWidget(self.search_field)
+        row.addWidget(self.search_edit)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(200)  # Filtering a long list on every key is slow.
+        self._search_timer.timeout.connect(self._apply_filter)
+        self.search_edit.textChanged.connect(lambda _text: self._search_timer.start())
+        self.search_field.currentIndexChanged.connect(lambda _index: self._apply_filter())
+        return box
+
+    def _focus_search(self):
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
 
     def _build_download_page(self):
         page = QWidget()
@@ -240,15 +272,25 @@ class WindowChromeMixin:
             "play", "Start download (Ctrl+D)", self._toolbar_start)
         self.stop_btn = self._tool_button(
             "stop", "Cancel the current job (Esc)", self._cancel)
+        self.top_btn = self._tool_button(
+            "move-top", "Move selected rows to the top",
+            lambda: self._move_selected(-1, edge=True))
         self.up_btn = self._tool_button(
             "move-up", "Move selected rows up", lambda: self._move_selected(-1))
         self.down_btn = self._tool_button(
             "move-down", "Move selected rows down", lambda: self._move_selected(1))
+        self.bottom_btn = self._tool_button(
+            "move-bottom", "Move selected rows to the bottom",
+            lambda: self._move_selected(1, edge=True))
         self.clip_btn = self._tool_button(
             "link", "Watch the clipboard for links (Ctrl+G)",
             self._toggle_grabber, checkable=True)
         self.add_links_btn = self._tool_button(
-            "collect", "Paste links and extract into Grabber (F5)", self._add_links)
+            "plus", "Paste links and extract into Grabber (F5)", self._add_links)
+        self.dramabox_btn = self._tool_button(
+            "kind-video", "Browse DramaBox dramas", self._browse_dramabox)
+        self.merge_btn = self._tool_button(
+            "merge", "Join the selected episodes into one video", self._merge_selected)
         self.add_list_btn = self._tool_button(
             "download", "Add Grabber rows to Download (Ctrl+Shift+D)",
             self._add_to_downloads_asked)
@@ -261,8 +303,9 @@ class WindowChromeMixin:
 
         for widget in (
             self.start_btn, self.stop_btn, self._tool_sep(),
-            self.up_btn, self.down_btn, self._tool_sep(),
-            self.clip_btn, self.add_links_btn, self.add_list_btn, self._tool_sep(),
+            self.top_btn, self.up_btn, self.down_btn, self.bottom_btn, self._tool_sep(),
+            self.add_links_btn, self.clip_btn, self.add_list_btn, self._tool_sep(),
+            self.dramabox_btn, self.merge_btn, self._tool_sep(),
             self.remove_btn, self._tool_sep(),
             self.settings_tool_btn, self.sites_btn,
         ):
@@ -283,6 +326,7 @@ class WindowChromeMixin:
         self.download_btn.setVisible(on_list)
         self.add_btn.setVisible(not on_list)
         self._sync_header_check()
+        self._sync_action_states()
         self._update_counter()
         self._refresh_overview()
         self._refresh_views()
