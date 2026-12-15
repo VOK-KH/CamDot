@@ -168,8 +168,51 @@ def _win_mod():
     return _w
 
 
+LOG_FLUSH_MS = 100
+
+
 class SettingsStateMixin:
     def _append_log(self, text):
+        # Keep order with worker lines still waiting in the batch.
+        if getattr(self, "_log_pending", None):
+            self._flush_log_queue()
+        self._write_log_lines([str(text)])
+
+    def _queue_log(self, text):
+        """Worker log lines: batch them so a chatty download appends ~10x/s, not per line."""
+        pending = getattr(self, "_log_pending", None)
+        if pending is None:
+            pending = self._log_pending = []
+        pending.append(str(text))
+        timer = getattr(self, "_log_flush_timer", None)
+        if timer is None:
+            timer = self._log_flush_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(LOG_FLUSH_MS)
+            timer.timeout.connect(self._flush_log_queue)
+        if not timer.isActive():
+            timer.start()
+
+    def _log_from_any_thread(self, text):
+        """Log callback that is safe to call from a helper thread."""
+        signal = getattr(self, "log_from_thread", None)
+        if signal is not None:
+            signal.emit(str(text))
+        else:
+            self._append_log(text)
+
+    def _flush_log_queue(self):
+        timer = getattr(self, "_log_flush_timer", None)
+        if timer is not None:
+            timer.stop()
+        lines = getattr(self, "_log_pending", None)
+        if not lines:
+            return
+        self._log_pending = []
+        self._write_log_lines(lines)
+
+    def _write_log_lines(self, lines):
+        text = "\n".join(lines)
         self.log.appendPlainText(text)
         self.log.moveCursor(QTextCursor.MoveOperation.End)
         try:
@@ -192,6 +235,7 @@ class SettingsStateMixin:
         self._append_log(f"Exported log to {path}")
 
     def _write_log_export(self, path):
+        self._flush_log_queue()
         os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
             handle.write(self.log.toPlainText())
@@ -431,6 +475,7 @@ class SettingsStateMixin:
         if getattr(self, "_shutdown_done", False):
             return
         self._shutdown_done = True
+        self._flush_log_queue()
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)

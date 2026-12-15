@@ -14,6 +14,9 @@
     <string name="cat_comic">漫剧</string>
     <string name="cat_ai">AI剧</string>
     <string name="cat_motion">动态漫</string>
+    <string name="page_prev">上一页</string>
+    <string name="page_next">下一页</string>
+    <string name="download_task">Episode %1$d</string>
     <string name="back">Back</string>
     <string name="download">Download</string>
     <string name="download_count">Download %1$d episodes</string>

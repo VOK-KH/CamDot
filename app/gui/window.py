@@ -135,6 +135,7 @@ from app.core.fonts import parse_families, setup_app_font, ui_font
 from app.core.i18n import apply_language, tr
 from app.core.runtime import (
     APP_NAME,
+    add_tools_to_path,
     append_app_log,
     collect_csv_path,
     gui_settings,
@@ -204,11 +205,14 @@ class MainWindow(
     notify_poll_done = Signal(object)
     app_update_downloaded = Signal(str, object)
     open_url = Signal(str)
+    # Log from helper threads (run_off_ui_thread callbacks); lands in the batched log.
+    log_from_thread = Signal(str)
 
     def __init__(self, dark=theme.DEFAULT_DARK, settings=None):
         super().__init__()
         self._initializing_ui = True
         self.tools_checked.connect(self._append_log)
+        self.log_from_thread.connect(self._queue_log)
         self.open_url.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
         self.gpu_detected.connect(self._on_gpu_detected)
         self.speedtest_ready.connect(self._on_speedtest_ready)
@@ -358,6 +362,10 @@ class MainWindow(
     def _append_log(self, text):
         return SettingsStateMixin._append_log(self, text)
 
+    @Slot(str)
+    def _queue_log(self, text):
+        return SettingsStateMixin._queue_log(self, text)
+
     @Slot(list)
     def _enqueue_grab_urls(self, urls):
         return GrabberSyncMixin._enqueue_grab_urls(self, urls)
@@ -413,6 +421,7 @@ class MainWindow(
 
 def run_gui(argv=None):
     quiet_qt_logs()
+    add_tools_to_path()
     argv = argv if argv is not None else sys.argv
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName(APP_NAME)

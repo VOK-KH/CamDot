@@ -14,7 +14,7 @@ import sys
 
 from app.core.collect import collect_entries
 from app.core.download import DEFAULT_FRAGMENTS, DEFAULT_WORKERS, download_from_csv
-from app.core.runtime import schedule_auto_update
+from app.core.runtime import add_tools_to_path, schedule_auto_update
 from app.core.urls import clean_url, looks_shell_truncated, normalize_source_url
 
 USAGE = """Usage:
@@ -73,6 +73,7 @@ def _take_speed_options(args):
 
 
 def main():
+    add_tools_to_path()
     schedule_auto_update()
     args = sys.argv[1:]
     speed, args = _take_speed_options(args)

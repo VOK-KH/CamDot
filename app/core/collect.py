@@ -98,6 +98,8 @@ def entry_from_url(url, **extra):
         item["series"] = collapse_text(extra.get("series"))
     if extra.get("series_url"):
         item["series_url"] = collapse_text(extra.get("series_url"))
+    if extra.get("series_total"):
+        item["series_total"] = int(extra["series_total"])
     return item
 
 

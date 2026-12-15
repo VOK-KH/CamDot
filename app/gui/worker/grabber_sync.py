@@ -94,7 +94,7 @@ from app.gui.widgets.tray import TrayController
 from app.gui.widgets.loader import ExtractLoader
 from app.gui.widgets.views import ViewsPanel
 from app.gui.dialogs.settings import SettingsDialog
-from app.gui.helpers import derive_channel, remember_recent
+from app.gui.helpers import derive_channel, remember_recent, run_off_ui_thread
 from app.gui.notifications import notify, use_grabber_notifications
 from app.gui.instance import InstanceGuard
 from app.gui.jobs import JobWorker
@@ -173,8 +173,21 @@ class GrabberSyncMixin:
     def _modal_open(self):
         return bool(
             getattr(self, "_in_modal_dialog", False)
+            or getattr(self, "_ui_offload_busy", False)
             or QApplication.activeModalWidget() is not None
         )
+
+    def _off_ui(self, fn, *args, **kwargs):
+        """Run a blocking network call off the UI thread; pause Grabber sync meanwhile."""
+        prev = getattr(self, "_ui_offload_busy", False)
+        self._ui_offload_busy = True
+        try:
+            return run_off_ui_thread(fn, *args, **kwargs)
+        finally:
+            self._ui_offload_busy = prev
+            if not prev and not self._modal_open():
+                if self._grab_sync or getattr(self, "_grab_sync_dirty", False):
+                    QTimer.singleShot(0, self._flush_grab_chunk)
 
     def _run_modal_dialog(self, action):
         """Pause background Grabber UI/timers and hide the stays-on-top tool panel while a modal dialog runs."""
@@ -247,10 +260,15 @@ class GrabberSyncMixin:
                 self._grab_sync_timer.start()
             return
         self._grab_sync_timer.stop()
+        if self._thread is not None:
+            # The job is still streaming batches: the queue empties after every
+            # one, so the full re-sort/invalidate/collapse would run per batch.
+            # Keep it dirty; _on_finished -> _drain_grab_sync finishes it once.
+            self._schedule_progress_ui()
+            return
         self._grab_sync_dirty = False
         self._finish_grab_sync()
-        if self._thread is None:
-            self._apply_pending_auto_confirm()
+        self._apply_pending_auto_confirm()
 
     def _drain_grab_sync(self):
         """Paint every queued package now in one coalesced batch."""
@@ -283,9 +301,10 @@ class GrabberSyncMixin:
             url = item.get("url") if isinstance(item, dict) else str(item or "")
             if url and is_bilibili_season_url(url):
                 try:
-                    entries = list_bilibili_season_entries(
+                    entries = self._off_ui(
+                        list_bilibili_season_entries,
                         url,
-                        log=self._append_log,
+                        log=self._log_from_any_thread,
                         cookies_browser=speed.get("cookies_browser", ""),
                         cookies_file=speed.get("cookies_file", ""),
                     )
@@ -332,9 +351,10 @@ class GrabberSyncMixin:
             return False
         speed = self._speed()
         try:
-            entries = list_bilibili_season_entries(
+            entries = self._off_ui(
+                list_bilibili_season_entries,
                 season_url,
-                log=self._append_log,
+                log=self._log_from_any_thread,
                 cookies_browser=speed.get("cookies_browser", ""),
                 cookies_file=speed.get("cookies_file", ""),
             )
@@ -622,7 +642,7 @@ class GrabberSyncMixin:
     def _start_next_grab(self):
         if self._thread is not None or not self._grabbing_allowed() or not self._grab_queue:
             return
-        if QApplication.activeModalWidget() is not None:
+        if QApplication.activeModalWidget() is not None or getattr(self, "_ui_offload_busy", False):
             QTimer.singleShot(400, self._start_next_grab)
             return
         raw = self._grab_queue.pop(0)

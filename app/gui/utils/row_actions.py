@@ -306,7 +306,8 @@ class RowActionsMixin:
             _win_mod().alert(
                 self, "warning", "Nothing to add",
                 "No supported link found. Paste one link per line from Facebook, "
-                "Instagram, TikTok, YouTube, X, Bilibili, Douyin, Kuaishou, or Pinterest.",
+                "Instagram, TikTok, YouTube, X, Bilibili, Douyin, Kuaishou, Pinterest, "
+                "or a Hongguo share link / series id.",
             )
             return
         self._add_links_in_background(links, unusable)

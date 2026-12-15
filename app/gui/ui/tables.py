@@ -255,6 +255,17 @@ class TableColumnsMixin:
         self._header_sync_queued = True
         QTimer.singleShot(0, self._flush_header_check)
 
+    def _sync_header_check_soon(self, *args):
+        """Progress ticks change data on every row; re-check the header at most ~6x/s."""
+        timer = getattr(self, "_header_sync_timer", None)
+        if timer is None:
+            timer = self._header_sync_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(150)
+            timer.timeout.connect(self._sync_header_check)
+        if not timer.isActive():
+            timer.start()
+
     def _flush_header_check(self):
         self._header_sync_queued = False
         model, _proxy, table = self._pack()
@@ -324,7 +335,7 @@ class TableColumnsMixin:
         table.collapsed.connect(lambda index, t=table: self._remember_tree_expand(t, index, False))
         tree.modelAboutToBeReset.connect(lambda t=table: self._on_tree_about_to_reset(t))
         tree.modelReset.connect(lambda t=table: self._schedule_restore_tree_expansion(t))
-        proxy.dataChanged.connect(self._sync_header_check)
+        proxy.dataChanged.connect(self._sync_header_check_soon)
         proxy.modelReset.connect(self._sync_header_check)
         proxy.layoutChanged.connect(self._sync_header_check)
 

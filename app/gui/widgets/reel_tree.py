@@ -1,21 +1,35 @@
 """Tree view adapter: package rows with Video / Audio / Image children."""
-from PySide6.QtCore import QAbstractProxyModel, QModelIndex, Qt
+from PySide6.QtCore import QAbstractProxyModel, QModelIndex, Qt, QTimer
 
 from app.core.download import is_series_package
 
 
+# Progress ticks from every download thread are folded into one repaint per
+# interval instead of one per event.
+DATA_FLUSH_MS = 80
+
+
 class _TreeNode:
-    __slots__ = ("flat_row", "key", "parent", "children")
+    __slots__ = ("flat_row", "key", "parent", "children", "row")
 
     def __init__(self, flat_row, key, parent=None):
         self.flat_row = flat_row
         self.key = key
         self.parent = parent
         self.children = []
+        self.row = 0
 
 
 def _reel_key(reel):
     return (reel.url, reel.variant or "")
+
+
+def _number_rows(nodes):
+    """Store each node's row under its parent so parent()/mapFromSource are O(1)."""
+    for row, node in enumerate(nodes):
+        node.row = row
+        if node.children:
+            _number_rows(node.children)
 
 
 class ReelTreeProxy(QAbstractProxyModel):
@@ -25,7 +39,14 @@ class ReelTreeProxy(QAbstractProxyModel):
         super().__init__(parent)
         self._roots = []
         self._nodes = {}
+        self._by_flat_row = {}
         self._folder_group = False
+        self._dirty_rows = set()
+        self._dirty_all = False
+        self._data_timer = QTimer(self)
+        self._data_timer.setSingleShot(True)
+        self._data_timer.setInterval(DATA_FLUSH_MS)
+        self._data_timer.timeout.connect(self.flush_data_changed)
 
     def set_folder_group(self, enabled):
         enabled = bool(enabled)
@@ -47,13 +68,63 @@ class ReelTreeProxy(QAbstractProxyModel):
                     signal.disconnect(self._rebuild)
                 except (RuntimeError, TypeError):
                     pass
+            try:
+                old.dataChanged.disconnect(self._on_source_data_changed)
+            except (RuntimeError, TypeError):
+                pass
         super().setSourceModel(model)
         if model is not None:
             model.modelReset.connect(self._rebuild)
             model.layoutChanged.connect(self._rebuild)
             model.rowsInserted.connect(self._rebuild)
             model.rowsRemoved.connect(self._rebuild)
+            model.dataChanged.connect(self._on_source_data_changed)
         self._rebuild()
+
+    def _on_source_data_changed(self, top_left, bottom_right, _roles=()):
+        """Queue changed rows; the view repaints them on the next flush."""
+        if not top_left.isValid() or not bottom_right.isValid():
+            return
+        first, last = top_left.row(), bottom_right.row()
+        if last - first > 256:
+            self._dirty_all = True
+        elif not self._dirty_all:
+            self._dirty_rows.update(range(first, last + 1))
+        if not self._data_timer.isActive():
+            self._data_timer.start()
+
+    def flush_data_changed(self):
+        """Emit dataChanged for every queued row (one signal per contiguous run)."""
+        self._data_timer.stop()
+        dirty_all, rows = self._dirty_all, self._dirty_rows
+        self._dirty_all, self._dirty_rows = False, set()
+        last_col = self.columnCount() - 1
+        if last_col < 0 or not self._nodes:
+            return
+        if dirty_all:
+            rows = self._by_flat_row.keys()
+        by_parent = {}
+        for flat_row in rows:
+            node = self._by_flat_row.get(flat_row)
+            if node is not None:
+                by_parent.setdefault(node.parent, []).append(node.row)
+        for parent, child_rows in by_parent.items():
+            parent_index = (
+                QModelIndex() if parent is None
+                else self.createIndex(parent.row, 0, id(parent))
+            )
+            child_rows.sort()
+            start = prev = child_rows[0]
+            for row in child_rows[1:] + [None]:
+                if row is not None and row == prev + 1:
+                    prev = row
+                    continue
+                self.dataChanged.emit(
+                    self.index(start, 0, parent_index),
+                    self.index(prev, last_col, parent_index),
+                )
+                if row is not None:
+                    start = prev = row
 
     def _reel_model(self):
         source = self.sourceModel()
@@ -123,6 +194,7 @@ class ReelTreeProxy(QAbstractProxyModel):
             if self._folder_group and not reel.variant:
                 packages[reel.url] = node
             roots.append(node)
+        _number_rows(roots)
         return roots, nodes
 
     @staticmethod
@@ -137,15 +209,23 @@ class ReelTreeProxy(QAbstractProxyModel):
             old.flat_row = new.flat_row
             self._patch_flat_rows(old.children, new.children)
 
+    def _index_flat_rows(self):
+        self._by_flat_row = {node.flat_row: node for node in self._nodes.values()}
+
     def _rebuild(self, *_args):
         new_roots, new_nodes = self._build_tree()
         # Same nesting → update row pointers only (keeps expand + scroll).
         if self._roots and self._topology(self._roots) == self._topology(new_roots):
             self._patch_flat_rows(self._roots, new_roots)
+            self._index_flat_rows()
             return
+        self._dirty_rows.clear()
+        self._dirty_all = False
+        self._data_timer.stop()
         self.beginResetModel()
         self._roots = new_roots
         self._nodes = new_nodes
+        self._index_flat_rows()
         self.endResetModel()
 
     def rowCount(self, parent=QModelIndex()):
@@ -179,9 +259,7 @@ class ReelTreeProxy(QAbstractProxyModel):
         if node is None or node.parent is None:
             return QModelIndex()
         parent = node.parent
-        grand = parent.parent
-        row = self._roots.index(parent) if grand is None else grand.children.index(parent)
-        return self.createIndex(row, 0, id(parent))
+        return self.createIndex(parent.row, 0, id(parent))
 
     def mapToSource(self, proxy_index):
         if not proxy_index.isValid():
@@ -197,19 +275,10 @@ class ReelTreeProxy(QAbstractProxyModel):
     def mapFromSource(self, source_index):
         if not source_index.isValid():
             return QModelIndex()
-        node = None
-        flat_row = self.sourceModel().mapToSource(source_index).row()
-        for candidate in self._nodes.values():
-            if candidate.flat_row == flat_row:
-                node = candidate
-                break
+        node = self._by_flat_row.get(source_index.row())
         if node is None:
             return QModelIndex()
-        if node.parent is None:
-            row = self._roots.index(node)
-        else:
-            row = node.parent.children.index(node)
-        return self.createIndex(row, source_index.column(), id(node))
+        return self.createIndex(node.row, source_index.column(), id(node))
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         source = self.mapToSource(index)
