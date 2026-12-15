@@ -47,7 +47,7 @@ GOODSHORT_HOSTS = ("goodshort.com",)
 DRAMAWAVE_HOSTS = ("mydramawave.com", "dramawave.com")
 FREEREELS_HOSTS = ("free-reels.com", "freereels.com")
 REELSHORT_HOSTS = ("reelshort.com",)
-HONGGUO_HOSTS = ("hongguoduanju.com",)
+HONGGUO_HOSTS = ("hongguoduanju.com", "novelquickapp.com")
 IDRAMA_HOSTS = ("idrama.video",)
 WETV_HOSTS = ("wetv.vip", "v.qq.com")
 IQIYI_HOSTS = ("iq.com", "iqiyi.com")
@@ -141,21 +141,36 @@ def _strip_trailing_url_punct(candidate):
     return candidate
 
 
+_HONGGUO_SERIES_TEXT_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_])(?:video_)?series_id[\"']?\s*[:=]\s*[\"']?(\d{1,30})(?!\d)",
+    re.IGNORECASE,
+)
+
+
 def extract_supported_urls(text):
     """Extract unique supported social/drama/media URLs from clipboard/plain text."""
     found = []
     seen = set()
-    for match in URL_IN_TEXT_RE.findall(text or ""):
-        candidate = _strip_trailing_url_punct(match)
+
+    def _add(candidate):
         if not is_supported_source(candidate):
-            continue
+            return
         try:
             candidate = normalize_source_url(candidate)
         except ValueError:
-            continue
+            return
         if candidate not in seen:
             seen.add(candidate)
             found.append(candidate)
+
+    for match in URL_IN_TEXT_RE.findall(text or ""):
+        candidate = _strip_trailing_url_punct(match)
+        share_series, share_episode = hongguo_share_ids(candidate)
+        if share_series:
+            candidate = hongguo_canonical_url(share_series, share_episode)
+        _add(candidate)
+    for match in _HONGGUO_SERIES_TEXT_RE.finditer(text or ""):
+        _add(hongguo_canonical_url(match.group(1), ""))
     return found
 
 
@@ -551,21 +566,68 @@ def wetv_play_ids(url):
     return series_id, episode_id
 
 
+def _hongguo_numeric_id(value):
+    text = str(value or "").strip()
+    if re.fullmatch(r"\d{1,30}", text) and re.search(r"[1-9]", text):
+        return text
+    return ""
+
+
+def hongguo_canonical_url(series_id, episode_id=""):
+    """Official page CamDot lists and downloads for a Hongguo series or episode."""
+    series_id = _hongguo_numeric_id(series_id)
+    episode_id = str(episode_id or "").strip()
+    if not series_id:
+        return ""
+    if episode_id:
+        return f"https://hongguoduanju.com/player/{series_id}/{episode_id}"
+    return f"https://hongguoduanju.com/detail?series_id={series_id}"
+
+
+def hongguo_share_ids(url):
+    """``(series_id, episode_id)`` from a share link whose host CamDot does not already know.
+
+    Hongguo share text often points at a short link with ``series_id`` or
+    ``video_series_id``. Known sites (Facebook, DramaBox, …) are left alone.
+    """
+    raw = clean_url(url)
+    if not raw or detect_platform(raw) not in ("generic", "unknown"):
+        return "", ""
+    try:
+        parts = urlparse(_with_scheme(raw))
+    except ValueError:
+        return "", ""
+    return _hongguo_ids_from_parts(parts)
+
+
+def _hongguo_ids_from_parts(parts):
+    query = parse_qs(parts.query or "")
+    series = _hongguo_numeric_id(
+        (query.get("video_series_id") or query.get("series_id") or [""])[0]
+    )
+    if not series:
+        scheme = unquote((query.get("schemeParams") or [""])[0])
+        match = re.search(r'"video_id"\s*:\s*"(\d{1,30})"', scheme)
+        if match:
+            series = _hongguo_numeric_id(match.group(1))
+    segments = [s for s in _segments(parts.path or "")]
+    episode = ""
+    if segments and segments[0].lower() == "player" and len(segments) >= 2:
+        series = series or _hongguo_numeric_id(segments[1])
+        if len(segments) >= 3:
+            episode = segments[2].strip()
+    if not series:
+        return "", ""
+    return series, episode
+
+
 def hongguo_play_ids(url):
-    """Return ``(series_id, episode_id_or_empty)`` for hongguoduanju.com URLs."""
+    """Return ``(series_id, episode_id_or_empty)`` for Hongguo page and share URLs."""
     if not clean_url(url) or detect_platform(url) != "hongguo":
         return "", ""
     parts = urlparse(_with_scheme(url))
-    query = parse_qs(parts.query)
-    segments = [s for s in _segments(parts.path)]
-    if segments and segments[0].lower() == "detail":
-        series_id = (query.get("series_id") or [""])[0].strip()
-        return series_id, ""
-    if segments and segments[0].lower() == "player" and len(segments) >= 2:
-        series_id = segments[1].strip()
-        episode_id = segments[2].strip() if len(segments) >= 3 else ""
-        return series_id, episode_id
-    return "", ""
+    series_id, episode_id = _hongguo_ids_from_parts(parts)
+    return series_id, episode_id
 
 
 def dramabox_play_ids(url):
@@ -816,11 +878,14 @@ def _classify_movie_drama(parts):
             idx = segments.index("play")
             tail = segments[idx + 1:]
             return FEED if len(tail) == 1 else SINGLE
-    if host == "hongguoduanju.com" or host.endswith(".hongguoduanju.com"):
-        if segments and segments[0] == "detail" and query.get("series_id"):
+    if any(host == h or host.endswith("." + h) for h in HONGGUO_HOSTS):
+        series_q = query.get("series_id") or query.get("video_series_id") or ""
+        if segments and segments[0] == "detail" and (series_q or query.get("series_id")):
             return FEED
         if segments and segments[0] == "player":
             return FEED if len(segments) == 2 else SINGLE
+        if series_q and str(series_q).isdigit():
+            return FEED
     if host == "goodshort.com" or host.endswith(".goodshort.com"):
         if segments and segments[0] in ("drama", "episodes"):
             return FEED
@@ -1015,6 +1080,11 @@ def normalize_source_url(url):
         url = _rewrite_douyin_url(url)
     elif platform == "pinterest":
         url = _normalize_pinterest_url(url)
+    elif platform == "hongguo":
+        series_id, episode_id = hongguo_play_ids(url)
+        canonical = hongguo_canonical_url(series_id, episode_id)
+        if canonical:
+            url = canonical
     kind = classify_source(url)
     if kind == UNSUPPORTED_FEED:
         raise ValueError(UNSUPPORTED_FEED_MESSAGES.get(platform, "This feed URL is not supported."))

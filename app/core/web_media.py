@@ -167,11 +167,14 @@ def fetch_text(url, *, headers=None, timeout=20, opener=None):
         return body, final_url
 
 
-def fetch_bytes(url, *, referer="", timeout=60, opener=None, on_chunk=None):
+def fetch_bytes(url, *, referer="", timeout=60, opener=None, on_chunk=None, headers=None):
     """Download binary content trying curl_cffi -> requests -> urllib."""
-    headers = _origin_headers(referer or url)
+    req_headers = _origin_headers(referer or url)
     if referer:
-        headers["Referer"] = referer
+        req_headers["Referer"] = referer
+    if headers:
+        req_headers.update(headers)
+    headers = req_headers
 
     if opener is not None or _urllib_is_mocked():
         request = urllib.request.Request(url, headers=headers)
@@ -1186,31 +1189,90 @@ def _hongguo_access_note(series_detail):
     return ""
 
 
-def _parse_hongguo_router_data(page_html):
-    """Extract (series_detail, public_video_seo) from Hongguo _ROUTER_DATA JSON."""
+_HONGGUO_PLAYER_ROUTES = (
+    "player_(series_id)/page",
+    "player_(series_id)/(vid)/page",
+)
+
+
+def _hongguo_router_object(page_html):
     if not page_html:
-        return {}, {}
+        return {}
     idx = page_html.find("_ROUTER_DATA")
     if idx == -1:
-        return {}, {}
+        return {}
     brace = page_html.find("{", idx)
     if brace == -1:
-        return {}, {}
+        return {}
     try:
         data, _ = json.JSONDecoder().raw_decode(page_html[brace:])
     except (ValueError, json.JSONDecodeError):
-        return {}, {}
-    loader = data.get("loaderData") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _hongguo_numeric_vids(values):
+    """Episode ids from the official player page. Preview tokens (``v1_…``) are not these."""
+    vids = []
+    seen = set()
+    for raw in values or ():
+        text = str(raw or "").strip()
+        if not re.fullmatch(r"\d{1,30}", text) or not re.search(r"[1-9]", text):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        vids.append(text)
+    return vids
+
+
+def _parse_hongguo_router_data(page_html, series_id=""):
+    """Extract (series_detail, public_video_seo) from Hongguo _ROUTER_DATA JSON.
+
+    The player route holds the full numeric ``vid_list``. Other loader entries
+    (recommendations, the detail preview) can appear first and only list a few episodes.
+    """
+    loader = _hongguo_router_object(page_html).get("loaderData")
     if not isinstance(loader, dict):
         return {}, {}
-    for route_data in loader.values():
+    wanted = str(series_id or "").strip()
+    player = []
+    others = []
+    for key, route_data in loader.items():
         if not isinstance(route_data, dict):
             continue
         series_detail = route_data.get("seriesDetail")
-        if isinstance(series_detail, dict) and series_detail.get("series_id"):
-            seo = route_data.get("publicVideoSeo")
-            return series_detail, (seo if isinstance(seo, dict) else {})
+        if not isinstance(series_detail, dict) or not series_detail.get("series_id"):
+            continue
+        sid = str(series_detail.get("series_id") or "").strip()
+        route_sid = str(route_data.get("series_id") or sid).strip()
+        if wanted and sid and sid != wanted:
+            continue
+        if wanted and route_sid and route_sid != wanted:
+            continue
+        if route_data.get("isSuccess") is False:
+            continue
+        seo = route_data.get("publicVideoSeo")
+        row = (series_detail, seo if isinstance(seo, dict) else {})
+        if key in _HONGGUO_PLAYER_ROUTES:
+            player.append(row)
+        else:
+            others.append(row)
+    if player:
+        detail, seo = max(player, key=lambda row: len(row[0].get("vid_list") or ()))
+        if not seo:
+            seo = next((item_seo for _detail, item_seo in player if item_seo), {})
+        return detail, seo
+    if others:
+        return others[0]
     return {}, {}
+
+
+def _hongguo_list_complete(series_detail, vids):
+    if not vids:
+        return False
+    _listed, total, _accessible = _hongguo_episode_counts(series_detail)
+    return not total or len(vids) >= total
 
 
 _HONGGUO_CONTENT_URL_RE = re.compile(r'"contentUrl"\s*:\s*"([^"]+)"')
@@ -1408,19 +1470,92 @@ def _hongguo_enrich_episodes_from_player_pages(
     return merged, html_chunks
 
 
+def _hongguo_episodes_from_vids(vids):
+    return [{"vid": vid, "index": index, "title": ""} for index, vid in enumerate(vids, start=1)]
+
+
+def _hongguo_sdk_catalog(series_id, series_detail):
+    """Full numeric episode list from the same SDK the reference app uses."""
+    try:
+        from app.core.hongguo_sdk import episode_list
+    except Exception:
+        return None
+    data = episode_list(series_id)
+    if not data:
+        return None
+    episodes = []
+    for row in data.get("episodes") or []:
+        if not isinstance(row, dict):
+            continue
+        vid = str(row.get("vid") or "").strip()
+        if not re.fullmatch(r"\d{1,30}", vid):
+            continue
+        try:
+            index = int(row.get("index") or 0)
+        except (TypeError, ValueError):
+            index = 0
+        episodes.append({
+            "vid": vid,
+            "index": index or len(episodes) + 1,
+            "title": str(row.get("title") or "").strip(),
+        })
+    if not episodes:
+        return None
+    detail = dict(series_detail or {})
+    detail["series_id"] = str(data.get("series_id") or series_id)
+    title = str(data.get("title") or "").strip()
+    if title:
+        detail["series_name"] = title
+    detail["vid_list"] = [row["vid"] for row in episodes]
+    detail["episode_cnt"] = int(data.get("total") or len(episodes))
+    return detail, episodes
+
+
 def _hongguo_episode_catalog(
     series_id, page_html="", *, cookie_header="", timeout=15, opener=None,
 ):
-    """Merge SSR vid_list with cookie-backed detail / player API when possible."""
+    """Merge SSR vid_list with cookie-backed detail / player API when possible.
+
+    The official player page (``/player/{series_id}``) is the same list the Android
+    app uses: numeric episode ids, one per episode. A detail-page preview is shorter.
+    """
     series_id = str(series_id or "").strip()
-    series_detail, _seo = _parse_hongguo_router_data(page_html)
+    series_detail, _seo = _parse_hongguo_router_data(page_html, series_id)
     if not series_detail.get("series_id") and series_id:
         series_detail = dict(series_detail)
         series_detail["series_id"] = series_id
+    numeric = _hongguo_numeric_vids((series_detail or {}).get("vid_list"))
+    if opener is None and series_id:
+        sdk_catalog = _hongguo_sdk_catalog(series_id, series_detail)
+        if sdk_catalog and len(sdk_catalog[1]) > len(numeric):
+            return sdk_catalog
+    extra = {"Cookie": cookie_header} if cookie_header else None
+    if series_id and not _hongguo_list_complete(series_detail, numeric):
+        try:
+            player_html, _ = fetch_text(
+                f"https://hongguoduanju.com/player/{series_id}",
+                headers=extra,
+                timeout=timeout,
+                opener=opener,
+            )
+            player_detail, _player_seo = _parse_hongguo_router_data(player_html, series_id)
+            player_vids = _hongguo_numeric_vids((player_detail or {}).get("vid_list"))
+            if len(player_vids) > len(numeric):
+                series_detail = player_detail
+                numeric = player_vids
+                page_html = player_html
+        except Exception:
+            pass
+    if _hongguo_list_complete(series_detail, numeric):
+        episodes = _hongguo_episodes_from_vids(numeric)
+        if series_id:
+            series_detail = dict(series_detail)
+            series_detail["series_id"] = series_detail.get("series_id") or series_id
+            series_detail["vid_list"] = list(numeric)
+        return series_detail, episodes
     listed, total, _accessible = _hongguo_episode_counts(series_detail)
     detail_html = page_html or ""
     if series_id and (not series_detail.get("vid_list") or (total and listed < total)):
-        extra = {"Cookie": cookie_header} if cookie_header else None
         try:
             detail_html, _ = fetch_text(
                 f"https://hongguoduanju.com/detail?series_id={series_id}",
@@ -1428,8 +1563,8 @@ def _hongguo_episode_catalog(
                 timeout=timeout,
                 opener=opener,
             )
-            detail_sd, _ = _parse_hongguo_router_data(detail_html)
-            if detail_sd:
+            detail_sd, _ = _parse_hongguo_router_data(detail_html, series_id)
+            if detail_sd and len(detail_sd.get("vid_list") or ()) >= len(series_detail.get("vid_list") or ()):
                 series_detail = detail_sd
         except Exception:
             pass
@@ -1471,9 +1606,13 @@ def _hongguo_episode_catalog(
             )
             merged = merge_app_episodes(episodes, app_eps)
             if len(merged) > len(episodes):
+                from app.core.hongguo_api import last_series_title
+
                 episodes = merged
                 series_detail = dict(series_detail)
                 series_detail["vid_list"] = [row["vid"] for row in episodes]
+                if last_series_title and not str(series_detail.get("series_name") or "").strip():
+                    series_detail["series_name"] = last_series_title
         except Exception:
             pass
     return series_detail, episodes
@@ -1649,13 +1788,36 @@ def _hongguo_media_info(
     ep_num = hongguo_episode_number(
         series_id or series_detail.get("series_id"), episode_id, vids, page_html,
     ) or 1
-    stream_url, stream_err = _fetch_hongguo_fallback_stream(
-        episode_id,
-        referer=final_url or url,
-        timeout=timeout,
-        opener=opener,
-        cookie_header=cookie_header,
-    )
+    stream_url = ""
+    stream_err = ""
+    content_key = ""
+    play_urls = []
+    if opener is None and re.fullmatch(r"\d{1,30}", str(episode_id or "")):
+        try:
+            from app.core.hongguo_sdk import play_url
+
+            play = play_url(episode_id)
+        except Exception:
+            play = None
+        if play and play.get("url"):
+            stream_url = play["url"]
+            content_key = str(play.get("key") or "")
+            play_urls = []
+            for item in [play.get("url"), play.get("backup_url"), *(play.get("urls") or [])]:
+                text = str(item or "").strip()
+                if text.startswith("http") and text not in play_urls:
+                    play_urls.append(text)
+            if play.get("duration") and not (seo or {}).get("durationSeconds"):
+                seo = dict(seo or {})
+                seo["durationSeconds"] = play["duration"]
+    if not stream_url:
+        stream_url, stream_err = _fetch_hongguo_fallback_stream(
+            episode_id,
+            referer=final_url or url,
+            timeout=timeout,
+            opener=opener,
+            cookie_header=cookie_header,
+        )
     if not stream_url and series_id and cookie_header:
         stream_url = _fetch_hongguo_play_info_stream(
             series_id,
@@ -1720,8 +1882,11 @@ def _hongguo_media_info(
         "episode_number": ep_num,
         "filename_prefix": prefix,
         "media": [("video", stream_url)],
-        "hongguo_encrypted": hongguo_encrypted,
+        "hongguo_encrypted": hongguo_encrypted or bool(content_key),
         "hongguo_spade_a": hongguo_spade_a,
+        "hongguo_content_key": content_key,
+        "hongguo_urls": play_urls if stream_url else [],
+        "hongguo_backup_url": play_urls[1] if stream_url and len(play_urls) > 1 else "",
     }
 
 
@@ -2992,6 +3157,303 @@ def caption_file_stem(caption, item_id, limit=80):
     return f"{text} [{rid}]"
 
 
+def _ffmpeg_copy_with_key(src_path, dest_path, key_hex, ffmpeg_location=""):
+    """Copy a CENC MP4 using ffmpeg ``-decryption_key`` (32 hex chars)."""
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", key_hex or "") or not os.path.isfile(src_path):
+        return False
+    ffmpeg = resolve_ffmpeg(ffmpeg_location)
+    if not ffmpeg:
+        return False
+    cmd = [
+        ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+        "-decryption_key", key_hex,
+        "-i", src_path,
+        "-map", "0:v:0", "-map", "0:a?",
+        "-c", "copy", "-movflags", "+faststart",
+        dest_path,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_NO_WINDOW,
+            timeout=120,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0
+
+
+def _ffmpeg_decrypt_hongguo(src_path, dest_path, spade_a, ffmpeg_location=""):
+    """Copy an encrypted MP4 with ffmpeg ``-decryption_key`` when sample decrypt fails."""
+    from app.core.hongguo_decrypt import derive_key
+
+    key = derive_key(spade_a)
+    if not key:
+        return False
+    return _ffmpeg_copy_with_key(src_path, dest_path, key.hex(), ffmpeg_location)
+
+
+_HONGGUO_MIN_VIDEO_BYTES = 16 * 1024
+
+
+def _hongguo_payload_ok(blob):
+    """True when the body looks like a media file, not an HTML or JSON error page."""
+    if not blob or len(blob) < 1024:
+        return False
+    head = blob.lstrip()[:80].lower()
+    if head.startswith((b"<!doctype html", b"<html", b"<?xml", b"{", b"[")):
+        return False
+    return True
+
+
+def _mp4_file_ok(path):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            head = handle.read(32)
+    except OSError:
+        return False
+    return size >= _HONGGUO_MIN_VIDEO_BYTES and b"ftyp" in head
+
+
+def _hongguo_candidate_urls(media_url, info):
+    found = []
+    raw = [media_url, *(info.get("hongguo_urls") or [])]
+    backup = info.get("hongguo_backup_url")
+    if backup:
+        raw.append(backup)
+    for item in raw:
+        text = str(item or "").strip()
+        if text.startswith("http") and text not in found:
+            found.append(text)
+    return found[:6]
+
+
+def _hongguo_refresh_play(info):
+    episode_id = str(info.get("id") or "").strip()
+    if not re.fullmatch(r"\d{1,30}", episode_id):
+        return []
+    try:
+        from app.core.hongguo_sdk import play_url
+
+        play = play_url(episode_id)
+    except Exception:
+        return []
+    if not play or not play.get("url"):
+        return []
+    key = str(play.get("key") or "")
+    if re.fullmatch(r"[0-9a-fA-F]{32}", key):
+        info["hongguo_content_key"] = key
+        info["hongguo_encrypted"] = True
+    urls = []
+    for item in [play.get("url"), play.get("backup_url"), *(play.get("urls") or [])]:
+        text = str(item or "").strip()
+        if text.startswith("http") and text not in urls:
+            urls.append(text)
+    info["hongguo_urls"] = urls
+    info["hongguo_backup_url"] = urls[1] if len(urls) > 1 else ""
+    return urls
+
+
+def _hongguo_fetch_blob(media_url, page_url, opener, on_chunk):
+    host = urlparse(media_url).netloc.lower()
+    if host and "hongguoduanju.com" not in host and "novelquickapp.com" not in host:
+        from app.core.hongguo_api import _PLAIN_UA
+
+        tries = [
+            ("", {"User-Agent": _PLAIN_UA}),
+            ("https://novelquickapp.com/", {
+                "User-Agent": _PLAIN_UA,
+                "Referer": "https://novelquickapp.com/",
+            }),
+        ]
+    else:
+        tries = [(page_url, None)]
+    for referer, headers in tries:
+        try:
+            blob = fetch_bytes(
+                media_url,
+                referer=referer,
+                opener=opener,
+                on_chunk=on_chunk,
+                headers=headers,
+            )
+        except Exception:
+            blob = b""
+        if _hongguo_payload_ok(blob):
+            return blob
+    return b""
+
+
+def _discard_file(path):
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _download_body_is_error(blob):
+    if not blob:
+        return True
+    head = blob.lstrip()[:80].lower()
+    return head.startswith((b"<!doctype html", b"<html", b"<?xml", b"{", b"["))
+
+
+def _download_blob_ok(blob, kind):
+    """True when ``blob`` is media, including the short files used in tests."""
+    if _download_body_is_error(blob):
+        return False
+    head = blob[:64]
+    if kind == "video":
+        if b"ftyp" in head or head.startswith(b"\x1a\x45\xdf\xa3") or head.startswith(b"FLV"):
+            return True
+        return len(blob) >= _HONGGUO_MIN_VIDEO_BYTES
+    if kind == "music":
+        if blob.startswith((b"ID3", b"OggS", b"fLaC")) or b"ftyp" in head:
+            return True
+        return len(blob) >= 1024
+    if kind == "image":
+        if blob.startswith((b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF")):
+            return True
+        return len(blob) >= 1024
+    return True
+
+
+def _saved_file_ok(path, kind):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            head = handle.read(80)
+    except OSError:
+        return False
+    if _download_body_is_error(head):
+        return False
+    if kind == "video":
+        if b"ftyp" in head or head.startswith(b"\x1a\x45\xdf\xa3") or head.startswith(b"FLV"):
+            return True
+        return size >= _HONGGUO_MIN_VIDEO_BYTES
+    if kind == "music":
+        if head.startswith((b"ID3", b"OggS", b"fLaC")) or b"ftyp" in head:
+            return True
+        return size >= 1024
+    if kind == "image":
+        if head.startswith((b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF")):
+            return True
+        return size >= 1024
+    return size > 0
+
+
+def _save_checked_media(
+    dest, media_url, *, kind, page_url, opener, on_chunk, extra_urls, log, rid, should_stop,
+):
+    """Save one file, reject error pages, and retry the URL plus any backup once."""
+    urls = []
+    for item in [media_url, *(extra_urls or [])]:
+        text = str(item or "").strip()
+        if text.startswith("http") and text not in urls:
+            urls.append(text)
+    label = detect_platform(page_url) or "media"
+    for round_index in range(2):
+        check_stop(should_stop)
+        for candidate in urls:
+            check_stop(should_stop)
+            try:
+                blob = fetch_bytes(
+                    candidate,
+                    referer=page_url,
+                    opener=opener,
+                    on_chunk=on_chunk,
+                )
+            except Exception:
+                blob = b""
+            if not _download_blob_ok(blob, kind):
+                continue
+            try:
+                with open(dest, "wb") as handle:
+                    handle.write(blob)
+            except OSError:
+                _discard_file(dest)
+                continue
+            if _saved_file_ok(dest, kind):
+                return True
+            _discard_file(dest)
+        if round_index == 0:
+            if log:
+                log(f"[{rid}] {label} file failed the check. Retrying the download.")
+            time.sleep(0.4)
+    if log:
+        log(f"[{rid}] {label} download failed after a retry.")
+    return False
+
+
+def _hongguo_write_video(blob, dest, info, ffmpeg_location):
+    """Decrypt when a key is present, then keep the file only if it is a real MP4."""
+    key = str(info.get("hongguo_content_key") or "")
+    spade = str(info.get("hongguo_spade_a") or "")
+    needs_key = bool(re.fullmatch(r"[0-9a-fA-F]{32}", key))
+    needs_spade = bool(info.get("hongguo_encrypted") and spade)
+    if not needs_key and not needs_spade:
+        with open(dest, "wb") as handle:
+            handle.write(blob)
+        if _mp4_file_ok(dest):
+            return True
+        _discard_file(dest)
+        return False
+    enc_path = dest + ".enc"
+    try:
+        with open(enc_path, "wb") as handle:
+            handle.write(blob)
+        if needs_key:
+            _ffmpeg_copy_with_key(enc_path, dest, key, ffmpeg_location)
+        if not _mp4_file_ok(dest) and needs_spade:
+            try:
+                from app.core.hongguo_decrypt import decrypt_encrypted_mp4
+
+                decrypt_encrypted_mp4(enc_path, dest, spade)
+            except Exception:
+                _ffmpeg_decrypt_hongguo(enc_path, dest, spade, ffmpeg_location)
+        if not _mp4_file_ok(dest) and b"ftyp" in blob[:64]:
+            with open(dest, "wb") as handle:
+                handle.write(blob)
+    finally:
+        _discard_file(enc_path)
+    if _mp4_file_ok(dest):
+        return True
+    _discard_file(dest)
+    return False
+
+
+def _save_hongguo_video(
+    dest, media_url, info, *, page_url, opener, on_chunk, ffmpeg_location, log, rid, should_stop,
+):
+    """Download one episode, check the file, and retry a fresh URL when the check fails."""
+    urls = _hongguo_candidate_urls(media_url, info)
+    refreshed = False
+    for _round in range(2):
+        check_stop(should_stop)
+        for candidate in urls:
+            check_stop(should_stop)
+            blob = _hongguo_fetch_blob(candidate, page_url, opener, on_chunk)
+            if blob and _hongguo_write_video(blob, dest, info, ffmpeg_location):
+                return True
+            _discard_file(dest)
+        if refreshed:
+            break
+        refreshed = True
+        if log:
+            log(f"[{rid}] Hongguo file failed the check. Requesting a fresh play URL and retrying.")
+        fresh = _hongguo_refresh_play(info)
+        if fresh:
+            urls = fresh
+        time.sleep(0.6)
+    if log:
+        log(f"[{rid}] Hongguo download failed after a retry.")
+    return False
+
+
 def download_with_fallback(
     url,
     output_dir,
@@ -3144,53 +3606,75 @@ def download_with_fallback(
                 event["duration"] = info["duration"]
             on_progress(url, event)
 
-        try:
-            blob = fetch_bytes(media_url, referer=url, opener=opener, on_chunk=_report_chunk)
-        except Exception:
+        if detect_platform(url) == "hongguo":
+            if _save_hongguo_video(
+                dest,
+                media_url,
+                info,
+                page_url=url,
+                opener=opener,
+                on_chunk=_report_chunk,
+                ffmpeg_location=ffmpeg_location,
+                log=log,
+                rid=rid,
+                should_stop=should_stop,
+            ):
+                saved.append(dest)
+                if on_progress:
+                    dur, w, h = mp4_video_info(dest)
+                    dur = info.get("duration") or dur
+                    qual = resolution_label(w, h, dest)
+                    try:
+                        size = os.path.getsize(dest)
+                    except OSError:
+                        size = None
+                    done_event = {"percent": 100.0, "filepath": dest}
+                    if size:
+                        done_event["total"] = size
+                    if dur:
+                        done_event["duration"] = dur
+                        info["duration"] = dur
+                    if qual:
+                        done_event["quality"] = qual
+                        info["quality"] = qual
+                    on_progress(url, done_event)
             continue
-        if not blob:
-            continue
-        head = blob.lstrip()[:64].lower()
-        if head.startswith((b"<!doctype html", b"<html", b"<?xml")):
-            continue
-        if info.get("hongguo_encrypted") and info.get("hongguo_spade_a"):
-            enc_path = dest + ".enc"
-            try:
-                with open(enc_path, "wb") as handle:
-                    handle.write(blob)
-                from app.core.hongguo_decrypt import decrypt_encrypted_mp4
 
-                decrypt_encrypted_mp4(enc_path, dest, str(info["hongguo_spade_a"]))
-            except Exception as exc:
-                if log:
-                    log(f"[{rid}] Hongguo decrypt failed: {exc}")
-                continue
-            finally:
+        extra_urls = [
+            other for other_kind, other in media
+            if other_kind == kind and other != media_url
+        ]
+        if _save_checked_media(
+            dest,
+            media_url,
+            kind=kind,
+            page_url=url,
+            opener=opener,
+            on_chunk=_report_chunk,
+            extra_urls=extra_urls,
+            log=log,
+            rid=rid,
+            should_stop=should_stop,
+        ):
+            saved.append(dest)
+            if on_progress:
+                dur, w, h = mp4_video_info(dest)
+                dur = info.get("duration") or dur
+                qual = resolution_label(w, h, dest)
                 try:
-                    if os.path.isfile(enc_path):
-                        os.remove(enc_path)
+                    size = os.path.getsize(dest)
                 except OSError:
-                    pass
-        else:
-            with open(dest, "wb") as handle:
-                handle.write(blob)
-        saved.append(dest)
-        if on_progress:
-            dur, w, h = mp4_video_info(dest)
-            dur = info.get("duration") or dur
-            qual = resolution_label(w, h, dest)
-            done_event = {
-                "percent": 100.0,
-                "total": len(blob),
-                "filepath": dest,
-            }
-            if dur:
-                done_event["duration"] = dur
-                info["duration"] = dur
-            if qual:
-                done_event["quality"] = qual
-                info["quality"] = qual
-            on_progress(url, done_event)
+                    size = None
+                done_event = {"percent": 100.0, "filepath": dest}
+                if size:
+                    done_event["total"] = size
+                if dur:
+                    done_event["duration"] = dur
+                    info["duration"] = dur
+                if qual:
+                    done_event["quality"] = qual
+                    info["quality"] = qual
+                on_progress(url, done_event)
 
     if not saved:
         return False

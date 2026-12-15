@@ -34,6 +34,8 @@ class MainActivity : AppCompatActivity() {
     private val downloader by lazy { MovieDownloader(applicationContext) }
     private val catalog = HongguoCatalog()
     private var selectedCategory = "all"
+    private var categoryPage = 1
+    private val downloadTasks = mutableListOf<MovieDownloader.DownloadRow>()
     private var currentSeries: HongguoCatalog.SeriesInfo? = null
     private var batchLeft = 0
     private var detailOpen = false
@@ -118,8 +120,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectCategory(id: String) {
-        if (id == selectedCategory) return
+        if (id == selectedCategory && categoryPage == 1) return
         selectedCategory = id
+        categoryPage = 1
         styleChannels()
         loadHome()
     }
@@ -238,11 +241,11 @@ class MainActivity : AppCompatActivity() {
     private fun loadHome(quiet: Boolean = false) {
         if (!quiet) showPosterSkeleton(binding.pageList.seriesList)
         binding.pageList.pullRefresh.isRefreshing = true
-        catalog.browse(selectedCategory) { result ->
+        catalog.browse(selectedCategory, categoryPage) { result ->
             if (isDestroyed) return@browse
             binding.pageList.pullRefresh.isRefreshing = false
             when (result) {
-                is HongguoCatalog.Lookup.Results -> showSeries(result.hits)
+                is HongguoCatalog.Lookup.Results -> showSeries(result.hits, result.hasMore)
                 is HongguoCatalog.Lookup.SeriesReady -> showEpisodes(result.series)
                 HongguoCatalog.Lookup.Empty -> {
                     clearHongguoLists()
@@ -419,10 +422,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun showSeries(hits: List<HongguoCatalog.SeriesHit>) {
+    private fun showSeries(hits: List<HongguoCatalog.SeriesHit>, hasMore: Boolean = false) {
         currentSeries = null
         showHomeChrome()
         fillGrid(binding.pageList.seriesList, hits)
+        if (!hasMore && categoryPage <= 1) return
+        val bar = android.widget.LinearLayout(this)
+        bar.orientation = android.widget.LinearLayout.HORIZONTAL
+        bar.gravity = android.view.Gravity.CENTER
+        if (categoryPage > 1) bar.addView(pageButton(getString(R.string.page_prev)) {
+            categoryPage -= 1
+            loadHome()
+        })
+        if (hasMore) bar.addView(pageButton(getString(R.string.page_next)) {
+            categoryPage += 1
+            loadHome()
+        })
+        binding.pageList.seriesList.addView(bar)
+    }
+
+    private fun pageButton(label: String, onClick: () -> Unit): android.widget.TextView {
+        val button = android.widget.TextView(this)
+        button.text = label
+        button.setTextColor(Color.WHITE)
+        button.textSize = 15f
+        val pad = dp(14)
+        button.setPadding(pad, pad / 2, pad, pad / 2)
+        button.setOnClickListener { onClick() }
+        return button
     }
 
     private fun fillGrid(container: android.widget.LinearLayout, hits: List<HongguoCatalog.SeriesHit>) {
@@ -752,17 +779,45 @@ class MainActivity : AppCompatActivity() {
         batchLeft = pending.size
         var started = 0
         var skipped = 0
+        val taskIds = pending.associate { episode ->
+            episode.vid to -((series.id + ":" + episode.vid).hashCode().toLong() and 0x7fffffffL)
+        }
+        downloadTasks.removeAll { row -> taskIds.containsValue(row.id) }
+        for (episode in pending) {
+            val taskId = taskIds.getValue(episode.vid)
+            downloadTasks.add(
+                0,
+                MovieDownloader.DownloadRow(
+                    id = taskId,
+                    title = "${series.title} E${episode.index}",
+                    status = DownloadManager.STATUS_PENDING,
+                    progress = 0,
+                    knownSize = false,
+                ),
+            )
+        }
+        render()
+        fun mark(taskId: Long, status: Int) {
+            val index = downloadTasks.indexOfFirst { it.id == taskId }
+            if (index < 0) return
+            val row = downloadTasks[index]
+            downloadTasks[index] = row.copy(status = status, progress = if (status == DownloadManager.STATUS_SUCCESSFUL) 100 else 0)
+        }
         fun next() {
             val episode = pending.removeFirstOrNull()
             if (episode == null) {
                 batchLeft = 0
                 sheetBinding?.sheetStatus?.text = getString(R.string.download_batch, started, skipped)
+                render()
                 return
             }
+            val taskId = taskIds.getValue(episode.vid)
             catalog.playUrl(series.id, episode.vid) { url ->
                 if (isDestroyed) return@playUrl
                 if (url == null) {
                     skipped += 1
+                    mark(taskId, DownloadManager.STATUS_FAILED)
+                    render()
                     next()
                     return@playUrl
                 }
@@ -772,10 +827,12 @@ class MainActivity : AppCompatActivity() {
                     if (result is MovieDownloader.StartResult.Queued) {
                         ids.add(0, result.id)
                         saveIds()
+                        downloadTasks.removeAll { it.id == taskId }
                         started += 1
                         scheduleTick()
                     } else {
                         skipped += 1
+                        mark(taskId, DownloadManager.STATUS_FAILED)
                     }
                     render()
                     next()
@@ -848,7 +905,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        val rows = downloader.snapshot(ids)
+        val saved = downloader.snapshot(ids)
+        val savedIds = saved.map { it.id }.toSet()
+        val rows = downloadTasks.filter { it.id !in savedIds } + saved
         binding.pageDownloads.emptyDownloads.visibility = if (rows.isEmpty()) android.view.View.VISIBLE else android.view.View.GONE
         binding.pageDownloads.downloadList.removeAllViews()
         val inflater = LayoutInflater.from(this)

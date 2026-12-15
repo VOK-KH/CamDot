@@ -90,11 +90,51 @@ class MovieDownloader(context: Context) {
         if (!mediaUrl.startsWith("http://") && !mediaUrl.startsWith("https://")) {
             throw BadUrlException()
         }
-        return when (peek(mediaUrl, referer)) {
+        val peeked = peekWithRetry(mediaUrl, referer)
+        return when (peeked.kind) {
             Peek.HTML -> throw NoVideoException()
-            Peek.HLS -> downloadClearHls(mediaUrl, title, referer)
-            Peek.VIDEO -> enqueueRequest(mediaUrl, fileName(mediaUrl, title), referer)
+            Peek.HLS -> downloadClearHls(mediaUrl, title, peeked.referer)
+            Peek.VIDEO -> enqueueRequest(mediaUrl, fileName(mediaUrl, title), peeked.referer)
         }
+    }
+
+    /**
+     * CDN files often 403 when the first request carries a website Referer.
+     * Try a bare request, then the novelquick Referer, and run that set once more
+     * when every attempt is an error page or a network failure.
+     */
+    private fun peekWithRetry(url: String, pageReferer: String): Peeked {
+        var sawHtml = false
+        var sawNetwork = false
+        repeat(2) { round ->
+            for (attemptReferer in refererAttempts(url, pageReferer)) {
+                try {
+                    when (val kind = peek(url, attemptReferer)) {
+                        Peek.HTML -> sawHtml = true
+                        else -> return Peeked(kind, attemptReferer)
+                    }
+                } catch (_: Exception) {
+                    sawNetwork = true
+                }
+            }
+            if (round == 0) Thread.sleep(400)
+        }
+        if (sawHtml) throw NoVideoException()
+        if (sawNetwork) throw NetworkException()
+        throw NoVideoException()
+    }
+
+    private fun refererAttempts(url: String, pageReferer: String): List<String> {
+        val host = runCatching { URL(url).host.lowercase() }.getOrDefault("")
+        val cdn = host.isNotEmpty() &&
+            !host.contains("hongguoduanju.com") &&
+            !host.contains("novelquickapp.com")
+        val ordered = if (cdn) {
+            listOf("", NOVEL_REFERER, pageReferer)
+        } else {
+            listOf(pageReferer, "")
+        }
+        return ordered.map { it.trim() }.distinct()
     }
 
     private fun peek(url: String, referer: String): Peek {
@@ -211,24 +251,73 @@ class MovieDownloader(context: Context) {
 
     private fun copySegments(out: OutputStream, segments: List<String>, referer: String) {
         for (segment in segments) {
-            val connection = openGet(segment, referer)
-            try {
-                if (connection.responseCode !in 200..299) throw NetworkException()
-                connection.inputStream.use { input -> input.copyTo(out) }
-            } finally {
-                connection.disconnect()
-            }
+            copyOneSegment(out, segment, referer)
         }
     }
 
-    private fun httpText(url: String, referer: String): String {
-        val connection = openGet(url, referer)
-        try {
-            if (connection.responseCode !in 200..299) throw NetworkException()
-            return connection.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            connection.disconnect()
+    private fun copyOneSegment(out: OutputStream, segment: String, referer: String) {
+        var last: Exception? = null
+        for (attemptReferer in refererAttempts(segment, referer)) {
+            repeat(2) {
+                val connection = openGet(segment, attemptReferer)
+                var wrote = false
+                try {
+                    if (connection.responseCode !in 200..299) throw NetworkException()
+                    connection.inputStream.use { input ->
+                        val buf = ByteArray(8192)
+                        val n = input.read(buf)
+                        if (n <= 0 || isErrorBody(buf, n)) throw NetworkException()
+                        out.write(buf, 0, n)
+                        wrote = true
+                        input.copyTo(out)
+                    }
+                    return
+                } catch (error: Exception) {
+                    last = error
+                    if (wrote) throw error
+                } finally {
+                    connection.disconnect()
+                }
+            }
         }
+        throw last ?: NetworkException()
+    }
+
+    private fun isErrorBody(buf: ByteArray, length: Int): Boolean {
+        val text = buf.copyOf(length).toString(Charsets.UTF_8).trimStart()
+        return text.startsWith("<!DOCTYPE", true) ||
+            text.startsWith("<html", true) ||
+            text.startsWith("<?xml", true) ||
+            text.startsWith("{") ||
+            text.startsWith("[")
+    }
+
+    private fun httpText(url: String, referer: String): String {
+        var last: Exception? = null
+        for (attemptReferer in refererAttempts(url, referer)) {
+            repeat(2) {
+                val connection = openGet(url, attemptReferer)
+                try {
+                    if (connection.responseCode !in 200..299) throw NetworkException()
+                    val text = connection.inputStream.bufferedReader().use { it.readText() }
+                    val trimmed = text.trimStart()
+                    if (
+                        trimmed.startsWith("<!DOCTYPE", true) ||
+                        trimmed.startsWith("<html", true) ||
+                        trimmed.startsWith("{") ||
+                        trimmed.startsWith("[")
+                    ) {
+                        throw NetworkException()
+                    }
+                    return text
+                } catch (error: Exception) {
+                    last = error
+                } finally {
+                    connection.disconnect()
+                }
+            }
+        }
+        throw last ?: NetworkException()
     }
 
     private fun openGet(url: String, referer: String): HttpURLConnection {
@@ -260,16 +349,30 @@ class MovieDownloader(context: Context) {
         if (!rawUrl.startsWith("http://") && !rawUrl.startsWith("https://")) {
             throw BadUrlException()
         }
-        val resolved = resolve(rawUrl)
-        return when (peek(resolved.mediaUrl, resolved.referer)) {
+        val resolved = resolveWithRetry(rawUrl)
+        val peeked = peekWithRetry(resolved.mediaUrl, resolved.referer)
+        return when (peeked.kind) {
             Peek.HTML -> throw NoVideoException()
-            Peek.HLS -> downloadClearHls(resolved.mediaUrl, resolved.fileName ?: "movie", resolved.referer)
+            Peek.HLS -> downloadClearHls(resolved.mediaUrl, resolved.fileName ?: "movie", peeked.referer)
             Peek.VIDEO -> enqueueRequest(
                 resolved.mediaUrl,
                 fileName(resolved.mediaUrl, resolved.fileName),
-                resolved.referer,
+                peeked.referer,
             )
         }
+    }
+
+    private fun resolveWithRetry(pageUrl: String): Resolved {
+        var last: Exception? = null
+        repeat(2) { round ->
+            try {
+                return resolve(pageUrl)
+            } catch (error: Exception) {
+                last = error
+                if (round == 0) Thread.sleep(400) else throw error
+            }
+        }
+        throw last ?: NoVideoException()
     }
 
     private fun enqueueRequest(mediaUrl: String, fileName: String, referer: String): StartResult {
@@ -418,6 +521,8 @@ class MovieDownloader(context: Context) {
         val referer: String,
     )
 
+    private data class Peeked(val kind: Peek, val referer: String)
+
     data class DownloadRow(
         val id: Long,
         val title: String,
@@ -443,6 +548,7 @@ class MovieDownloader(context: Context) {
         private const val LOCAL_KEY = "rows"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 12; CamDot) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private const val NOVEL_REFERER = "https://novelquickapp.com/"
         private const val MAX_PAGE_BYTES = 2_000_000
         private val VIDEO_EXT = Regex("""(?i)\.(mp4|mkv|webm|mov|m4v)(?:$|\?)""")
     }

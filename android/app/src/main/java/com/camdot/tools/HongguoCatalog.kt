@@ -27,9 +27,9 @@ class HongguoCatalog {
         }
     }
 
-    fun browse(categoryId: String, onDone: (Lookup) -> Unit) {
+    fun browse(categoryId: String, page: Int = 1, onDone: (Lookup) -> Unit) {
         io.execute {
-            val result = runCatching { browseNow(categoryId) }.getOrElse { Lookup.Failed }
+            val result = runCatching { browseNow(categoryId, page.coerceAtLeast(1)) }.getOrElse { Lookup.Failed }
             main { onDone(result) }
         }
     }
@@ -44,12 +44,16 @@ class HongguoCatalog {
     fun playUrl(seriesId: String, vid: String, onDone: (String?) -> Unit) {
         io.execute {
             val url = runCatching { resolvePlayUrl(seriesId, vid) }.getOrNull()
+                ?: runCatching {
+                    Thread.sleep(400)
+                    resolvePlayUrl(seriesId, vid)
+                }.getOrNull()
             main { onDone(url?.takeIf { it.startsWith("http") }) }
         }
     }
 
     private fun lookupNow(text: String, categoryId: String): Lookup {
-        if (text.isEmpty()) return browseNow(categoryId)
+        if (text.isEmpty()) return browseNow(categoryId, 1)
         val seriesId = seriesIdOf(text)
         if (seriesId != null) return Lookup.SeriesReady(loadSeries(seriesId))
         val hits = search(text.take(30), categoryId)
@@ -57,16 +61,17 @@ class HongguoCatalog {
         return Lookup.Results(hits)
     }
 
-    private fun browseNow(categoryId: String): Lookup {
-        val hits = when (categoryId) {
-            "real" -> categoryHits("/category/real-drama")
-            "comic" -> categoryHits("/category/comic")
-            "ai" -> categoryHits("/category/ai-drama")
-            "motion" -> categoryHits("/category/comic-drama")
-            else -> homeHits()
+    private fun browseNow(categoryId: String, page: Int): Lookup {
+        val pageQuery = if (page > 1) "?page=$page" else ""
+        val listed = when (categoryId) {
+            "real" -> categoryPage("/category/real-drama$pageQuery", "real-drama")
+            "comic" -> categoryPage("/category/comic-drama$pageQuery", "comic-drama")
+            "ai" -> categoryPage("/category/ai-drama$pageQuery", "ai-drama")
+            "motion" -> categoryPage("/category/comic$pageQuery", "comic")
+            else -> homeHits()?.let { CatalogPage(it, page, false) }
         } ?: return Lookup.Failed
-        if (hits.isEmpty()) return Lookup.Empty
-        return Lookup.Results(hits)
+        if (listed.hits.isEmpty()) return Lookup.Empty
+        return Lookup.Results(listed.hits, listed.page, listed.hasMore)
     }
 
     private var guessStart = 0
@@ -100,9 +105,31 @@ class HongguoCatalog {
         return emptyList()
     }
 
-    private fun categoryHits(path: String): List<SeriesHit>? {
+    private data class CatalogPage(val hits: List<SeriesHit>, val page: Int, val hasMore: Boolean)
+
+    private fun categoryPage(path: String, contentType: String): CatalogPage? {
         val html = getText("$WEB$path") ?: return null
-        return parseHits(extractArray(html, "recommendList"))
+        categoryFromRouter(html, contentType)?.let { return it }
+        val hits = parseHits(extractArray(html, "recommendList"))
+        return CatalogPage(hits, 1, false)
+    }
+
+    /** Official category page: ``loaderData`` row whose ``categoryRoute.contentType`` matches. */
+    private fun categoryFromRouter(html: String, contentType: String): CatalogPage? {
+        val loader = routerObject(html)?.optJSONObject("loaderData") ?: return null
+        val keys = loader.keys()
+        while (keys.hasNext()) {
+            val data = loader.optJSONObject(keys.next()) ?: continue
+            val route = data.optJSONObject("categoryRoute") ?: continue
+            if (route.optString("contentType") != contentType) continue
+            if (data.has("isSuccess") && !data.optBoolean("isSuccess", true)) return null
+            val hits = parseHits(data.optJSONArray("recommendList"))
+            val pagination = data.optJSONObject("pagination")
+            val pageNum = pagination?.optInt("pageNum", 1) ?: 1
+            val totalPages = pagination?.optInt("totalPages", 1) ?: 1
+            return CatalogPage(hits, pageNum, pageNum < totalPages)
+        }
+        return null
     }
 
     fun search(query: String, categoryId: String = "all"): List<SeriesHit> {
@@ -126,7 +153,7 @@ class HongguoCatalog {
     }
 
     fun loadSeries(seriesId: String): SeriesInfo {
-        val page = loadPage(seriesId)
+        val page = loadPlayer(seriesId) ?: loadPage(seriesId)
         val appEpisodes = fetchAppEpisodes(seriesId)
         val episodes = when {
             appEpisodes.size > page.episodes.size -> appEpisodes
@@ -148,6 +175,94 @@ class HongguoCatalog {
             intro = page.intro,
             cover = page.cover,
         )
+    }
+
+    /**
+     * Player page ``vid_list`` is the full numeric episode set. A detail-page
+     * preview is the short ``v1_`` list and is used only when the player page has none.
+     */
+    private fun loadPlayer(seriesId: String): SeriesInfo? {
+        val html = getText("$WEB/player/$seriesId") ?: return null
+        val loader = routerObject(html)?.optJSONObject("loaderData") ?: return null
+        var bestDetail: JSONObject? = null
+        var bestVids = emptyList<String>()
+        val keys = loader.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (!key.startsWith("player_")) continue
+            val data = loader.optJSONObject(key) ?: continue
+            if (data.has("isSuccess") && !data.optBoolean("isSuccess", true)) continue
+            val detail = data.optJSONObject("seriesDetail") ?: continue
+            val owner = detail.optString("series_id").ifBlank { data.optString("series_id") }
+            if (owner.isNotEmpty() && owner != seriesId) continue
+            val vids = numericVids(detail.optJSONArray("vid_list"))
+            if (vids.size > bestVids.size) {
+                bestDetail = detail
+                bestVids = vids
+            }
+        }
+        val detail = bestDetail ?: return null
+        if (bestVids.isEmpty()) return null
+        val episodes = bestVids.mapIndexed { index, vid -> Episode(index + 1, vid, "") }
+        val title = detail.optString("series_name").ifBlank { detail.optString("series_title") }
+        val total = detail.optInt(
+            "episode_cnt",
+            detail.optJSONObject("series_episode_info")?.optInt("episode_cnt") ?: episodes.size,
+        )
+        return SeriesInfo(
+            id = seriesId,
+            title = title,
+            total = maxOf(total, episodes.size),
+            episodes = episodes,
+            source = "player",
+            intro = detail.optString("series_intro"),
+            cover = unescape(detail.optString("series_cover")),
+        )
+    }
+
+    private fun numericVids(array: JSONArray?): List<String> {
+        if (array == null || array.length() == 0 || array.length() > 2000) return emptyList()
+        val vids = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until array.length()) {
+            val vid = array.optString(i).trim()
+            if (!vid.matches(Regex("""\d{1,30}"""))) return emptyList()
+            if (!seen.add(vid)) return emptyList()
+            vids += vid
+        }
+        return vids
+    }
+
+    private fun routerObject(html: String): JSONObject? {
+        val at = html.indexOf("_ROUTER_DATA")
+        if (at < 0) return null
+        val start = html.indexOf('{', at)
+        if (start < 0) return null
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for (i in start until html.length) {
+            val ch = html[i]
+            if (quoted) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') quoted = false
+            } else when (ch) {
+                '"' -> quoted = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return try {
+                            JSONObject(html.substring(start, i + 1))
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun loadPage(seriesId: String): SeriesInfo {
@@ -195,14 +310,36 @@ class HongguoCatalog {
             payload,
             referer = "$WEB/player/$seriesId/$vid",
         )
-        val direct = unescape(play?.optString("main_url").orEmpty())
+        val direct = firstPlayUrl(play)
         if (direct.startsWith("http")) return direct
-        val html = getText("$WEB/player/$seriesId/$vid")
+        val html = getText("$WEB/player/$seriesId/$vid") ?: run {
+            Thread.sleep(400)
+            getText("$WEB/player/$seriesId/$vid")
+        }
         val scraped = html?.let { MAIN_URL.find(it) }?.groupValues?.getOrNull(1).orEmpty()
         val fromPage = unescape(scraped)
         if (fromPage.startsWith("http")) return fromPage
         publicMp4(vid)?.let { return it }
         return unencryptedAppUrl(vid)
+    }
+
+    private fun firstPlayUrl(play: JSONObject?): String {
+        if (play == null) return ""
+        for (key in listOf("main_url", "backup_url", "url")) {
+            val value = unescape(play.optString(key))
+            if (value.startsWith("http")) return value
+        }
+        val list = play.optJSONArray("video_list")
+        if (list != null) {
+            for (i in 0 until list.length()) {
+                val entry = list.optJSONObject(i) ?: continue
+                val main = unescape(entry.optString("main_url"))
+                if (main.startsWith("http")) return main
+                val backup = unescape(entry.optString("backup_url"))
+                if (backup.startsWith("http")) return backup
+            }
+        }
+        return ""
     }
 
     private fun publicMp4(vid: String): String? {
@@ -214,16 +351,20 @@ class HongguoCatalog {
     }
 
     private fun headOk(url: String): Boolean {
-        val connection = open(url, "HEAD")
-        connection.setRequestProperty("User-Agent", WEB_UA)
-        connection.setRequestProperty("Referer", "$WEB/")
-        return try {
-            connection.responseCode in 200..299
-        } catch (_: Exception) {
-            false
-        } finally {
-            connection.disconnect()
+        repeat(2) { round ->
+            val connection = open(url, "HEAD")
+            connection.setRequestProperty("User-Agent", WEB_UA)
+            if (round == 0) connection.setRequestProperty("Referer", "$WEB/")
+            val ok = try {
+                connection.responseCode in 200..299
+            } catch (_: Exception) {
+                false
+            } finally {
+                connection.disconnect()
+            }
+            if (ok) return true
         }
+        return false
     }
 
     /** Public app catalogue URL only. Encrypted entries are left untouched. */
@@ -572,7 +713,7 @@ class HongguoCatalog {
     data class DiscoverBoard(val guesses: List<SeriesHit>, val hot: List<SeriesHit>)
 
     sealed class Lookup {
-        data class Results(val hits: List<SeriesHit>) : Lookup()
+        data class Results(val hits: List<SeriesHit>, val page: Int = 1, val hasMore: Boolean = false) : Lookup()
         data class SeriesReady(val series: SeriesInfo) : Lookup()
         data object Empty : Lookup()
         data object Failed : Lookup()

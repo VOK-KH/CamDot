@@ -1,4 +1,6 @@
 import json
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -94,6 +96,72 @@ class DramaBoxSeriesCollect(unittest.TestCase):
     def test_preview_detection(self):
         self.assertTrue(web_media._dramabox_is_preview(PREVIEW_MP4))
         self.assertFalse(web_media._dramabox_is_preview(FREE_MP4))
+
+
+_MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+
+
+class DownloadCheckRetry(unittest.TestCase):
+    def _download(self, page_url, info, fetch):
+        logs = []
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(web_media, "extract_web_media", return_value=info), \
+                patch.object(web_media, "fetch_bytes", side_effect=fetch):
+            ok = web_media.download_with_fallback(
+                page_url, folder, item_id="ep1", media_kinds={"video"}, log=logs.append,
+            )
+            saved = [name for name in os.listdir(folder) if name.endswith(".mp4")]
+        return ok, saved, logs
+
+    def test_dramabox_retries_when_the_first_body_is_html(self):
+        calls = {"n": 0}
+
+        def fetch(url, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return b"<!doctype html><html>blocked</html>"
+            return _MP4
+
+        info = {"id": "ep1", "media": [("video", "https://cdn.dramaboxdb.com/stream/ep1.mp4")]}
+        ok, saved, logs = self._download("https://www.dramaboxdb.com/episode/ep-1", info, fetch)
+        self.assertTrue(ok)
+        self.assertEqual(saved, ["ep1.mp4"])
+        self.assertEqual(calls["n"], 2)
+        self.assertTrue(any("Retrying" in line for line in logs))
+
+    def test_other_platform_uses_the_backup_url(self):
+        seen = []
+
+        def fetch(url, **_kwargs):
+            seen.append(url)
+            if url.endswith("bad.mp4"):
+                return b'{"status":403,"message":"blocked"}'
+            return _MP4
+
+        info = {
+            "id": "ep1",
+            "media": [
+                ("video", "https://cdn.netshort.com/bad.mp4"),
+                ("video", "https://cdn.netshort.com/good.mp4"),
+            ],
+        }
+        ok, saved, _logs = self._download("https://www.netshort.com/episode/ep-1", info, fetch)
+        self.assertTrue(ok)
+        self.assertEqual(saved, ["ep1.mp4"])
+        self.assertEqual(seen, [
+            "https://cdn.netshort.com/bad.mp4",
+            "https://cdn.netshort.com/good.mp4",
+        ])
+
+    def test_repeated_error_pages_do_not_save_a_file(self):
+        def fetch(url, **_kwargs):
+            return b"<html>still blocked</html>"
+
+        info = {"id": "ep1", "media": [("video", "https://cdn.example/ep.mp4")]}
+        ok, saved, logs = self._download("https://www.reelshort.com/episodes/ep-1", info, fetch)
+        self.assertFalse(ok)
+        self.assertEqual(saved, [])
+        self.assertTrue(any("failed after a retry" in line for line in logs))
 
 
 if __name__ == "__main__":

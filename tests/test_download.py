@@ -913,7 +913,7 @@ class WebMediaFallbackDownload(unittest.TestCase):
         catalog_ids = [entry["id"] for entry in active_platforms()]
         self.assertEqual(set(platform_sample_urls), set(catalog_ids))
 
-        fake_mp4 = b"\x00\x00\x00\x18ftypmp42fakevideo"
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42fakevideo" + b"\x00" * (16 * 1024)
         fake_mp3 = b"ID3fakemp3audio"
 
         class FakeResp:
